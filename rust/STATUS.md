@@ -10,7 +10,7 @@
 - [x] `rust/UPSTREAM_BASELINE.md`：`BASE_UPSTREAM_SHA` 与本机现役 `v0.1.5447` 的配置 schema（+79 字段 / 0 删除）及 `plugin-host` 协议 diff
 - [x] `rust/PARITY_MATRIX.md`：143/143 顶层子包、168 个包目录逐一映射到 Rust crate 与阶段，0 未映射（由 `list_go_packages` 自动生成）
 - [x] `rust/DESIGN_TOKENS.md`：533 个资产、78 Light / 46 Dark 变量、46 圆角值、135 阴影值、30 字号值、216 个 SVG 图标（由 `extract_design_tokens` 自动生成）
-- [x] `rust/` Cargo Workspace：12 个库 crate + `magpie-app`（二进制 `magpie-rs`），edition 2024，`unsafe_code = "forbid"`，release `opt-level = "s"` / `lto = "thin"` / `codegen-units = 1` / `strip = true` / `panic = "unwind"`
+- [x] `rust/` Cargo Workspace：11 个库 crate + `magpie-app`（共 12 个成员；二进制 `magpie-rs`），edition 2024，`unsafe_code = "forbid"`，release `opt-level = "s"` / `lto = "thin"` / `codegen-units = 1` / `strip = true` / `panic = "unwind"`
 - [x] `rust/packaging/macos/Info.plist.template`（Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`）与 `package_app.sh`（ad-hoc codesign + `.tar.gz` + `.dmg` + `SHA256SUMS`）
 - [x] `.github/workflows/rust-macos-x86_64.yml`：`macos-26-intel`（原生 x86_64；`macos-15-intel` / `macos-latest` 在该仓库排队无 runner，实测 `macos-26-intel` 即时调度；直接使用 runner 预装 Rust 1.100.1），秘密扫描 → fmt → clippy `-D warnings` → test → 文档一致性 → release 构建 → 打包 → Artifact 上传
 - [x] 推送 `feat/rust-rewrite` 并取得首个 CI 绿灯 Artifact（commit `809f5e74ce4dc6c1f4f6d34558d9958fc92566e4`，run `51824500011`，详见「CI 记录」）
