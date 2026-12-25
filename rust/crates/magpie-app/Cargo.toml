@@ -1,0 +1,22 @@
+[package]
+name = "magpie-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MagpieRS CLI, baseline verification commands and lifecycle coordinator"
+
+[[bin]]
+name = "magpie-rs"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+magpie-core = { path = "../magpie-core" }
+magpie-gui = { path = "../magpie-gui" }
+magpie-storage = { path = "../magpie-storage" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

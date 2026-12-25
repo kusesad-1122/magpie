@@ -1,0 +1,11 @@
+[package]
+name = "magpie-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Embedded Web UI and REST/WebSocket API for MagpieRS (Phase 4)"
+
+[lints]
+workspace = true

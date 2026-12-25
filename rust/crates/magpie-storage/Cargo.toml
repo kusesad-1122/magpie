@@ -1,0 +1,14 @@
+[package]
+name = "magpie-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Atomic file writes and repository hygiene helpers for MagpieRS"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

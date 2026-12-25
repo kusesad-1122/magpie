@@ -1,0 +1,112 @@
+name: Rust macOS x86_64
+
+on:
+  push:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-macos-x86_64.yml'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-macos-x86_64.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: rust-macos-x86_64-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  gate-and-package:
+    name: gate + package (macos-15-intel)
+    # macos-15-intel is GitHub's public x86_64 macOS runner label.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-apple-darwin
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Secret scan (strict regex gate)
+        run: |
+          cargo run --manifest-path rust/Cargo.toml --locked --quiet -p magpie-app -- \
+            secret-scan --root . \
+            --path rust \
+            --path .github/workflows/rust-macos-x86_64.yml \
+            --path .gitignore
+
+      - name: Format check
+        run: cargo fmt --manifest-path rust/Cargo.toml --all --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --manifest-path rust/Cargo.toml --workspace --locked
+
+      - name: Docs are up to date
+        run: |
+          cargo run --manifest-path rust/Cargo.toml --locked --quiet -p magpie-app -- \
+            parity-matrix --repo . --out /tmp/PARITY_MATRIX.md
+          diff -u rust/PARITY_MATRIX.md /tmp/PARITY_MATRIX.md
+          cargo run --manifest-path rust/Cargo.toml --locked --quiet -p magpie-app -- \
+            design-tokens --assets internal/gui/assets --markdown /tmp/DESIGN_TOKENS.md
+          diff -u rust/DESIGN_TOKENS.md /tmp/DESIGN_TOKENS.md
+
+      - name: Verify repository baseline
+        run: |
+          cargo run --manifest-path rust/Cargo.toml --locked --quiet -p magpie-app -- \
+            verify-repo --repo . --expect-branch feat/rust-rewrite
+
+      - name: Build release binary (x86_64)
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --locked --release \
+            --target x86_64-apple-darwin -p magpie-app
+
+      - name: Package MagpieRS.app (ad-hoc signed)
+        run: |
+          VERSION="$(awk -F'"' '/^version = /{print $2; exit}' rust/Cargo.toml)"
+          BUILD="${GITHUB_RUN_NUMBER:-1}"
+          ./rust/packaging/macos/package_app.sh \
+            rust/target/x86_64-apple-darwin/release/magpie-rs \
+            "$VERSION" "$BUILD" rust/dist x86_64
+
+      - name: Verify artifacts
+        run: |
+          set -euo pipefail
+          ls -lh rust/dist
+          cat rust/dist/SHA256SUMS
+          file rust/dist/MagpieRS.app/Contents/MacOS/magpie-rs
+          codesign --verify --deep --strict rust/dist/MagpieRS.app
+          ./rust/dist/MagpieRS.app/Contents/MacOS/magpie-rs version
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' rust/dist/MagpieRS.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :LSUIElement' rust/dist/MagpieRS.app/Contents/Info.plist
+
+      - name: Upload MagpieRS-x86_64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MagpieRS-x86_64
+          path: |
+            rust/dist/MagpieRS-x86_64.tar.gz
+            rust/dist/MagpieRS-x86_64.dmg
+            rust/dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,73 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/magpie-agent",
+    "crates/magpie-app",
+    "crates/magpie-core",
+    "crates/magpie-gateway",
+    "crates/magpie-gui",
+    "crates/magpie-plugin-bun",
+    "crates/magpie-plugin-js",
+    "crates/magpie-plugin-protocol",
+    "crates/magpie-storage",
+    "crates/magpie-sync",
+    "crates/magpie-tui",
+    "crates/magpie-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/kusesad-1122/magpie"
+
+# Locked stack for MagpieRS (see rust/STATUS.md and the approved plan).
+# Entries are declared here once so every crate inherits the same versions.
+# Only dependencies consumed by current crates live here; the rest of the
+# locked stack is pinned in [workspace.metadata.locked_stack] below and gets
+# promoted here when its phase starts using it.
+[workspace.dependencies]
+clap = { version = "4.6", features = ["derive", "env"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.13"
+thiserror = "2.0"
+# Desktop GUI: iced with the pure-CPU tiny-skia renderer only.
+# wgpu/Metal/Vulkan backends stay out of the default feature set on purpose.
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "image", "svg", "advanced", "tokio"] }
+tempfile = "3.27"
+
+[workspace.metadata.locked_stack]
+# Promoted into [workspace.dependencies] as each phase consumes them.
+tokio = "1.55"
+axum = "0.8"
+reqwest = "0.13 (default-features = false, features = [rustls, json, stream, http2])"
+rusqlite = "0.44 (features = [bundled, wal])"
+moka = "0.12 (features = [sync])"
+rust-embed = "8.14"
+ratatui = "0.30 (features = [crossterm])"
+crossterm = "0.29"
+tray-icon = "0.29"
+rquickjs = "0.15"
+anyhow = "1.0"
+sha2 = "0.11"
+dirs = "7.0"
+uuid = "1.30"
+tracing = "0.1"
+futures = "0.3"
+bytes = "1.12"
+http = "1.6"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[profile.dev]
+opt-level = 0

@@ -1,0 +1,17 @@
+[package]
+name = "magpie-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "WebDAV, S3 and GitHub configuration sync for MagpieRS (Phase 4)"
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
