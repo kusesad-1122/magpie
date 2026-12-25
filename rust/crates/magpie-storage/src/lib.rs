@@ -1,11 +1,15 @@
 //! Storage primitives shared across MagpieRS.
 //!
-//! Phase 0 provides atomic file replacement (the basis for config writes in
-//! Phase 1) and the repository `.gitignore` security baseline. The SQLite
-//! WAL layer (`rusqlite`) lands in Phase 1 under this same crate.
+//! Phase 0 provided atomic file replacement and the repository `.gitignore`
+//! security baseline. Phase 1 adds owner-only (0600) writes, cross-process
+//! file locks and the SQLite WAL layer (`rusqlite`, bundled).
 
 pub mod atomic;
+pub mod filelock;
 pub mod gitignore;
+pub mod sqlite;
 
-pub use atomic::write_atomic;
+pub use atomic::{write_atomic, write_atomic_private, write_atomic_with_mode};
+pub use filelock::{FileLock, LockError};
 pub use gitignore::{SECURITY_PATTERNS, write_safe_gitignore};
+pub use sqlite::{Database, DbError, UsageRecord, now_ms};

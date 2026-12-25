@@ -1,8 +1,23 @@
 //! Local gateway layer for MagpieRS (Phase 1).
 //!
-//! Phase 0 only pins the wire protocols that the gateway translates between;
-//! the axum server, SSE zero-buffer forwarding, account pool, quota, failover,
-//! circuit breaker, pricing and caller keys land in Phase 1.
+//! Phase 1 implements the gateway data plane: multi-protocol endpoints
+//! (OpenAI Chat/Responses/Embeddings, Anthropic Messages, Gemini
+//! generateContent), zero-buffer SSE forwarding with streaming usage
+//! extraction, protocol translation, priority/weighted account pools,
+//! retry/failover, an exponential-backoff circuit breaker, caller-key and LAN
+//! authentication with a moka hot cache, RAII quota settlement guards and
+//! transparent plugin hook/router traits.
+
+pub mod auth;
+pub mod hooks;
+pub mod ledger;
+pub mod pool;
+pub mod server;
+pub mod sse;
+pub mod stream_convert;
+pub mod translate;
+pub mod upstream;
+pub mod usage;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +44,21 @@ impl WireProtocol {
         WireProtocol::GeminiGenerateContent,
     ];
 }
+
+pub use auth::{AuthContext, AuthPolicy, Authorizer, extract_secret};
+pub use hooks::{
+    GatewayHook, HookContext, HookDecision, HookEvent, NoopHook, NoopPluginRouter, PluginRouter,
+    ProviderRequest,
+};
+pub use ledger::{Ledger, LedgerSnapshot, QuotaGuard};
+pub use pool::{Account, AccountPool, BreakerConfig, CircuitBreaker, accounts_from_providers};
+pub use server::{
+    ClientEndpoint, GatewayState, build_router, convert_request, parse_retry_codes,
+    serve_with_shutdown,
+};
+pub use sse::{SseEvent, SseParser, encode_data, encode_event};
+pub use upstream::{UpstreamClient, auth_headers, build_provider_request, upstream_url};
+pub use usage::{TokenUsage, inject_stream_options};
 
 #[cfg(test)]
 mod tests {

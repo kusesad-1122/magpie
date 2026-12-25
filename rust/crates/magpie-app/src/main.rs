@@ -6,6 +6,7 @@
 //! commands land in later phases.
 
 mod parity;
+mod phase1;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -98,6 +99,87 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Run the local gateway data plane (Phase 1).
+    Serve {
+        /// Listen host.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Listen port (13425 is reserved for MagpieRS acceptance runs).
+        #[arg(long, default_value_t = 13425)]
+        port: u16,
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Log level label.
+        #[arg(long, default_value = "info")]
+        log_level: String,
+    },
+    /// Show configuration summary and whether the gateway answers.
+    Status {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Gateway host to probe.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Gateway port to probe.
+        #[arg(long, default_value_t = 13425)]
+        port: u16,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List model ids from active providers.
+    Models {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate or diff configuration directories.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+    /// Inspect caller keys (secrets are always masked).
+    CallerKey {
+        #[command(subcommand)]
+        command: CallerKeyCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Load every known config file and report parse errors.
+    Validate {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+    },
+    /// Show a masked structural diff between two config directories.
+    Diff {
+        /// Left config directory.
+        #[arg(long)]
+        a: PathBuf,
+        /// Right config directory.
+        #[arg(long)]
+        b: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CallerKeyCommand {
+    /// List caller keys with masked secrets.
+    List {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -118,7 +200,9 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             println!("renderer: {RENDERER_BACKEND}");
             println!("config_dir: {}", config_dir().display());
             println!("config_override_env: {CONFIG_DIR_ENV}");
-            println!("phase: 0 (baseline tooling; gateway/plugin/gui phases pending)");
+            println!(
+                "phase: 1 (config schema, storage, gateway data plane; plugin/gui phases pending)"
+            );
             Ok(ExitCode::SUCCESS)
         }
         Commands::VerifyRepo {
@@ -196,6 +280,30 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Serve {
+            host,
+            port,
+            config_dir,
+            log_level,
+        } => phase1::cmd_serve(&host, port, config_dir.as_deref(), &log_level),
+        Commands::Status {
+            config_dir,
+            host,
+            port,
+            json,
+        } => phase1::cmd_status(config_dir.as_deref(), &host, port, json),
+        Commands::Models { config_dir, json } => phase1::cmd_models(config_dir.as_deref(), json),
+        Commands::Config { command } => match command {
+            ConfigCommand::Validate { config_dir } => {
+                phase1::cmd_config_validate(config_dir.as_deref())
+            }
+            ConfigCommand::Diff { a, b } => phase1::cmd_config_diff(&a, &b),
+        },
+        Commands::CallerKey { command } => match command {
+            CallerKeyCommand::List { config_dir, json } => {
+                phase1::cmd_caller_key_list(config_dir.as_deref(), json)
+            }
+        },
     }
 }
 

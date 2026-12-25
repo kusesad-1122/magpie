@@ -1,0 +1,18 @@
+[
+  {
+    "id": "key-synthetic-1",
+    "lan": true,
+    "name": "Synthetic LAN key",
+    "secret": "synthetic-caller-secret-0001",
+    "limit": 100000,
+    "futureField": {
+      "a": 1
+    }
+  },
+  {
+    "id": "key-synthetic-2",
+    "lan": false,
+    "name": "Synthetic local key",
+    "secret": "synthetic-caller-secret-0002"
+  }
+]

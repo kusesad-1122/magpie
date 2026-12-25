@@ -1,0 +1,109 @@
+{
+  "agentCompacts": {
+    "k": {
+      "synthetic": true
+    }
+  },
+  "agentContexts": {
+    "k": {
+      "k": 1
+    }
+  },
+  "agentSuffix": {
+    "k": "v"
+  },
+  "chinaMirror": true,
+  "codexAgentsV1": true,
+  "codexAsyncCompact": true,
+  "codexAsyncCompactPercent": 1,
+  "codexSubagentModel": "synthetic",
+  "compactAt": 1,
+  "currency": "synthetic",
+  "desktopIsolated": true,
+  "desktopIsolatedClaudeChosen": true,
+  "desktopLongest": true,
+  "desktopSubagentEffort": "synthetic",
+  "desktopSubagentModel": "synthetic",
+  "dockSettled": true,
+  "hiddenModels": {
+    "k": [
+      "a"
+    ]
+  },
+  "imageGen": "synthetic",
+  "keepAwake": true,
+  "keepAwakeDisplay": true,
+  "lan": true,
+  "lanKey": "synthetic",
+  "lanKeyId": "synthetic",
+  "lang": "synthetic",
+  "modelAPIs": {
+    "k": "v"
+  },
+  "modelImages": {
+    "k": true
+  },
+  "modelOutputs": {
+    "k": 1
+  },
+  "modelPrices": {
+    "k": {
+      "synthetic": true
+    }
+  },
+  "modelTiers": {
+    "k": "v"
+  },
+  "noAutoDownload": true,
+  "noAutoUpdate": true,
+  "otel": {
+    "enabled": true,
+    "endpoint": "synthetic",
+    "headers": {
+      "k": "v"
+    },
+    "metrics": true,
+    "sessions": true,
+    "bodies": true,
+    "bodiesWhole": true
+  },
+  "pickedModels": {
+    "k": [
+      "a"
+    ]
+  },
+  "picksJoin": [
+    "a"
+  ],
+  "pluginCheckins": {
+    "k": true
+  },
+  "pluginOptions": {
+    "k": {
+      "k": true
+    }
+  },
+  "quotaLeft": true,
+  "sessionReads": {
+    "asked": true,
+    "all": true,
+    "agents": {
+      "k": true
+    },
+    "kept": {
+      "k": true
+    }
+  },
+  "textSize": 1,
+  "theme": "synthetic",
+  "tray": "synthetic",
+  "trayUsageEvery": 1,
+  "updateEvery": 1,
+  "window": [
+    1
+  ],
+  "windowAt": [
+    1
+  ],
+  "workbuddyCheckin": true
+}

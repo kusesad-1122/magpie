@@ -5,7 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Atomic file writes and repository hygiene helpers for MagpieRS"
+description = "Atomic file writes, file locks, SQLite WAL storage and repository hygiene helpers for MagpieRS"
+
+[dependencies]
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

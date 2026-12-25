@@ -1,0 +1,1260 @@
+//! Axum gateway data plane: endpoints, auth, failover, circuit breaking,
+//! quota settlement and zero-buffer SSE forwarding.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path as AxumPath, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use bytes::Bytes;
+use futures::StreamExt;
+use serde_json::{Value, json};
+use tokio::time::sleep;
+use uuid::Uuid;
+
+use magpie_core::{
+    CALLER_KEYS_FILE, CallerKey, GatewayError, PROVIDERS_FILE, ProvidersConfig, SETTINGS_FILE,
+    Settings, load_caller_keys, load_providers, load_settings,
+};
+
+use crate::WireProtocol;
+
+use crate::auth::{AuthContext, AuthPolicy, Authorizer, extract_secret};
+use crate::hooks::{
+    GatewayHook, HookContext, HookDecision, HookEvent, NoopHook, NoopPluginRouter, PluginRouter,
+    ProviderRequest,
+};
+use crate::ledger::{Ledger, QuotaGuard};
+use crate::pool::{Account, AccountPool, BreakerConfig, CircuitBreaker, accounts_from_providers};
+use crate::sse::{SseEvent, SseParser, encode_event};
+use crate::stream_convert::{
+    AnthropicToOpenAiStream, ChainedConverter, GeminiToOpenAiStream, OpenAiToAnthropicStream,
+    OpenAiToGeminiStream, OpenAiToResponsesStream, ResponsesToOpenAiStream, SseConverter,
+    encode_events,
+};
+use crate::translate::{
+    anthropic_to_openai_chat_request, anthropic_to_openai_response, chat_to_gemini_response,
+    chat_to_responses_response, gemini_to_chat_request, gemini_to_openai_response,
+    openai_chat_to_anthropic, openai_chat_to_anthropic_response, openai_chat_to_gemini,
+    responses_to_chat_request,
+};
+use crate::upstream::{UpstreamBytes, UpstreamClient, build_provider_request, response_stream};
+use crate::usage::{
+    TokenUsage, estimate_tokens, inject_stream_options, usage_from_anthropic, usage_from_gemini,
+    usage_from_openai,
+};
+
+/// Client-facing endpoint kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientEndpoint {
+    /// `POST /v1/chat/completions`.
+    Chat,
+    /// `POST /v1/messages` (Anthropic Messages).
+    Messages,
+    /// `POST /v1/responses` (OpenAI Responses).
+    Responses,
+    /// `POST /v1beta/models/{model}:generateContent`.
+    Gemini,
+    /// `POST /v1beta/models/{model}:streamGenerateContent`.
+    GeminiStream,
+    /// `POST /v1/embeddings`.
+    Embeddings,
+}
+
+impl ClientEndpoint {
+    fn is_gemini(self) -> bool {
+        matches!(self, Self::Gemini | Self::GeminiStream)
+    }
+
+    fn client_protocol(self) -> WireProtocol {
+        match self {
+            Self::Chat | Self::Embeddings => WireProtocol::OpenAiChat,
+            Self::Messages => WireProtocol::AnthropicMessages,
+            Self::Responses => WireProtocol::OpenAiResponses,
+            Self::Gemini | Self::GeminiStream => WireProtocol::GeminiGenerateContent,
+        }
+    }
+
+    fn protocol_order(self) -> Vec<WireProtocol> {
+        match self {
+            Self::Chat => vec![
+                WireProtocol::OpenAiChat,
+                WireProtocol::AnthropicMessages,
+                WireProtocol::GeminiGenerateContent,
+            ],
+            Self::Messages => vec![
+                WireProtocol::AnthropicMessages,
+                WireProtocol::OpenAiChat,
+                WireProtocol::GeminiGenerateContent,
+            ],
+            Self::Responses => vec![
+                WireProtocol::OpenAiResponses,
+                WireProtocol::OpenAiChat,
+                WireProtocol::AnthropicMessages,
+                WireProtocol::GeminiGenerateContent,
+            ],
+            Self::Gemini | Self::GeminiStream => vec![
+                WireProtocol::GeminiGenerateContent,
+                WireProtocol::OpenAiChat,
+                WireProtocol::AnthropicMessages,
+            ],
+            Self::Embeddings => vec![WireProtocol::OpenAiChat],
+        }
+    }
+
+    fn wants_stream(self, body: &Value) -> bool {
+        match self {
+            Self::GeminiStream => true,
+            Self::Gemini => false,
+            _ => body.get("stream").and_then(Value::as_bool).unwrap_or(false),
+        }
+    }
+}
+
+/// One routing candidate: an account serving a specific protocol.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    /// Upstream account.
+    pub account: Account,
+    /// Protocol the account serves.
+    pub protocol: WireProtocol,
+}
+
+impl Candidate {
+    fn key(&self) -> String {
+        format!("{:?}:{}", self.protocol, self.account.id)
+    }
+}
+
+/// Shared gateway state.
+pub struct GatewayState {
+    /// Loaded settings.
+    pub settings: Settings,
+    /// Loaded providers document.
+    pub providers: ProvidersConfig,
+    /// Account pools per protocol.
+    pub pools: HashMap<WireProtocol, AccountPool>,
+    /// Token ledger and in-flight guards.
+    pub ledger: Ledger,
+    /// Cached caller authorizer.
+    pub authorizer: Authorizer,
+    /// Per-account circuit breaker.
+    pub breaker: CircuitBreaker,
+    /// Plugin middleware hook.
+    pub hook: Arc<dyn GatewayHook>,
+    /// Plugin provider router.
+    pub router: Arc<dyn PluginRouter>,
+    /// Upstream HTTP client.
+    pub upstream: UpstreamClient,
+    /// Status codes that trigger failover/retry.
+    pub retry_codes: Vec<u16>,
+    /// Configured in-place retry count (`None` = upstream default).
+    pub retry_count: Option<usize>,
+    /// Process start instant.
+    pub started_at: Instant,
+    /// Config directory this state was loaded from, if any.
+    pub config_dir: Option<std::path::PathBuf>,
+}
+
+impl GatewayState {
+    /// Build state from loaded configuration parts.
+    pub fn from_parts(
+        settings: Settings,
+        providers: ProvidersConfig,
+        caller_keys: Vec<CallerKey>,
+        breaker_config: BreakerConfig,
+    ) -> Self {
+        let provider_list = providers.providers.clone().unwrap_or_default();
+        let mut pools = HashMap::new();
+        for protocol in [
+            WireProtocol::OpenAiChat,
+            WireProtocol::OpenAiResponses,
+            WireProtocol::AnthropicMessages,
+            WireProtocol::GeminiGenerateContent,
+        ] {
+            pools.insert(
+                protocol,
+                AccountPool::new(accounts_from_providers(&provider_list, protocol)),
+            );
+        }
+        let retry_codes = parse_retry_codes(settings.retry_codes.as_deref());
+        let retry_count = settings.retry_count.map(|value| value.max(0) as usize);
+        let authorizer = Authorizer::new(AuthPolicy::from_settings(&settings, caller_keys));
+        Self {
+            settings,
+            providers,
+            pools,
+            ledger: Ledger::new(None),
+            authorizer,
+            breaker: CircuitBreaker::new(breaker_config),
+            hook: Arc::new(NoopHook),
+            router: Arc::new(NoopPluginRouter),
+            upstream: UpstreamClient::new(Duration::from_secs(600)),
+            retry_codes,
+            retry_count,
+            started_at: Instant::now(),
+            config_dir: None,
+        }
+    }
+
+    /// Load `settings.json`, `providers.json` and `caller-keys.json` from
+    /// `dir` and build gateway state.
+    pub fn from_config_dir(dir: &Path) -> Result<Self, GatewayError> {
+        let settings = load_settings(&dir.join(SETTINGS_FILE))
+            .map_err(|error| GatewayError::Config(error.to_string()))?;
+        let providers = load_providers(&dir.join(PROVIDERS_FILE))
+            .map_err(|error| GatewayError::Config(error.to_string()))?;
+        let caller_keys = load_caller_keys(&dir.join(CALLER_KEYS_FILE))
+            .map_err(|error| GatewayError::Config(error.to_string()))?;
+        let mut state =
+            Self::from_parts(settings, providers, caller_keys, BreakerConfig::default());
+        state.config_dir = Some(dir.to_path_buf());
+        Ok(state)
+    }
+
+    /// Install a custom plugin hook.
+    pub fn with_hook(mut self, hook: Arc<dyn GatewayHook>) -> Self {
+        self.hook = hook;
+        self
+    }
+
+    /// Install a custom plugin router.
+    pub fn with_router(mut self, router: Arc<dyn PluginRouter>) -> Self {
+        self.router = router;
+        self
+    }
+
+    /// Provider ids of active providers.
+    pub fn provider_ids(&self) -> Vec<String> {
+        self.providers
+            .active_providers()
+            .filter_map(|provider| provider.id.clone())
+            .collect()
+    }
+
+    /// OpenAI-style model list built from active providers.
+    pub fn models(&self) -> Vec<Value> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for provider in self.providers.active_providers() {
+            let provider_id = provider.id.clone().unwrap_or_default();
+            for model in provider.model_ids() {
+                if seen.insert(model.clone()) {
+                    out.push(json!({
+                        "id": model,
+                        "object": "model",
+                        "created": 0,
+                        "owned_by": provider_id
+                    }));
+                }
+            }
+        }
+        out
+    }
+
+    /// Ordered routing candidates for `endpoint` and `model`.
+    pub fn candidates_for(&self, endpoint: ClientEndpoint, model: &str) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for protocol in endpoint.protocol_order() {
+            if let Some(pool) = self.pools.get(&protocol) {
+                for account in pool.candidates(model, &[]) {
+                    let key = format!("{protocol:?}:{}", account.id);
+                    if seen.insert(key) {
+                        out.push(Candidate { account, protocol });
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Parse the `retryCodes` settings string (`"429,500-504"`).
+pub fn parse_retry_codes(raw: Option<&str>) -> Vec<u16> {
+    let mut codes = Vec::new();
+    if let Some(raw) = raw {
+        for part in raw.split(|ch: char| ch == ',' || ch.is_whitespace()) {
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((start, end)) = part.split_once('-') {
+                if let (Ok(start), Ok(end)) = (start.parse::<u16>(), end.parse::<u16>()) {
+                    for code in start..=end.min(start.saturating_add(100)) {
+                        codes.push(code);
+                    }
+                }
+            } else if let Ok(code) = part.parse::<u16>() {
+                codes.push(code);
+            }
+        }
+    }
+    if codes.is_empty() {
+        codes = vec![408, 429, 500, 502, 503, 504];
+    }
+    codes.sort_unstable();
+    codes.dedup();
+    codes
+}
+
+/// Convert a client request body to the upstream protocol body.
+pub fn convert_request(
+    endpoint: ClientEndpoint,
+    target: WireProtocol,
+    body: &Value,
+    bare_model: &str,
+    stream: bool,
+) -> Result<Value, GatewayError> {
+    let mut request = body.clone();
+    if !endpoint.is_gemini()
+        && let Some(object) = request.as_object_mut()
+    {
+        object.insert("model".to_string(), json!(bare_model));
+    }
+    match (endpoint, target) {
+        (ClientEndpoint::Chat, WireProtocol::OpenAiChat) => {
+            inject_stream_options(&mut request);
+            Ok(request)
+        }
+        (ClientEndpoint::Chat, WireProtocol::AnthropicMessages) => {
+            openai_chat_to_anthropic(&request)
+        }
+        (ClientEndpoint::Chat, WireProtocol::GeminiGenerateContent) => {
+            openai_chat_to_gemini(&request, Some(bare_model))
+        }
+        (ClientEndpoint::Messages, WireProtocol::AnthropicMessages) => Ok(request),
+        (ClientEndpoint::Messages, WireProtocol::OpenAiChat) => {
+            let mut converted = anthropic_to_openai_chat_request(&request)?;
+            inject_stream_options(&mut converted);
+            Ok(converted)
+        }
+        (ClientEndpoint::Messages, WireProtocol::GeminiGenerateContent) => {
+            let chat = anthropic_to_openai_chat_request(&request)?;
+            openai_chat_to_gemini(&chat, Some(bare_model))
+        }
+        (ClientEndpoint::Responses, WireProtocol::OpenAiResponses) => Ok(request),
+        (ClientEndpoint::Responses, WireProtocol::OpenAiChat) => {
+            let mut converted = responses_to_chat_request(&request)?;
+            converted["model"] = json!(bare_model);
+            inject_stream_options(&mut converted);
+            Ok(converted)
+        }
+        (ClientEndpoint::Responses, WireProtocol::AnthropicMessages) => {
+            let mut chat = responses_to_chat_request(&request)?;
+            chat["model"] = json!(bare_model);
+            openai_chat_to_anthropic(&chat)
+        }
+        (ClientEndpoint::Responses, WireProtocol::GeminiGenerateContent) => {
+            let mut chat = responses_to_chat_request(&request)?;
+            chat["model"] = json!(bare_model);
+            openai_chat_to_gemini(&chat, Some(bare_model))
+        }
+        (
+            ClientEndpoint::Gemini | ClientEndpoint::GeminiStream,
+            WireProtocol::GeminiGenerateContent,
+        ) => Ok(body.clone()),
+        (ClientEndpoint::Gemini | ClientEndpoint::GeminiStream, WireProtocol::OpenAiChat) => {
+            let mut converted = gemini_to_chat_request(body, bare_model)?;
+            converted["stream"] = json!(stream);
+            inject_stream_options(&mut converted);
+            Ok(converted)
+        }
+        (
+            ClientEndpoint::Gemini | ClientEndpoint::GeminiStream,
+            WireProtocol::AnthropicMessages,
+        ) => {
+            let mut chat = gemini_to_chat_request(body, bare_model)?;
+            chat["stream"] = json!(stream);
+            openai_chat_to_anthropic(&chat)
+        }
+        (ClientEndpoint::Embeddings, WireProtocol::OpenAiChat) => Ok(request),
+        _ => Err(GatewayError::Unsupported(format!(
+            "{endpoint:?} cannot be served by {target:?}"
+        ))),
+    }
+}
+
+fn convert_response(
+    endpoint: ClientEndpoint,
+    upstream: WireProtocol,
+    response: &Value,
+    model: &str,
+) -> Result<Value, GatewayError> {
+    let chat_completion = || -> Result<Value, GatewayError> {
+        match upstream {
+            WireProtocol::OpenAiChat => Ok(response.clone()),
+            WireProtocol::AnthropicMessages => anthropic_to_openai_response(response, model),
+            WireProtocol::GeminiGenerateContent => gemini_to_openai_response(response, model),
+            WireProtocol::OpenAiResponses => Err(GatewayError::Unsupported(
+                "Responses upstream cannot answer a Chat request".to_string(),
+            )),
+        }
+    };
+    match endpoint {
+        ClientEndpoint::Chat | ClientEndpoint::Embeddings => {
+            if endpoint == ClientEndpoint::Embeddings && upstream != WireProtocol::OpenAiChat {
+                return Err(GatewayError::Unsupported(
+                    "embeddings require an OpenAI-compatible upstream".to_string(),
+                ));
+            }
+            chat_completion()
+        }
+        ClientEndpoint::Messages => match upstream {
+            WireProtocol::AnthropicMessages => Ok(response.clone()),
+            WireProtocol::OpenAiChat => openai_chat_to_anthropic_response(response, model),
+            WireProtocol::GeminiGenerateContent => {
+                let chat = gemini_to_openai_response(response, model)?;
+                openai_chat_to_anthropic_response(&chat, model)
+            }
+            WireProtocol::OpenAiResponses => Err(GatewayError::Unsupported(
+                "Responses upstream cannot answer a Messages request".to_string(),
+            )),
+        },
+        ClientEndpoint::Responses => match upstream {
+            WireProtocol::OpenAiResponses => Ok(response.clone()),
+            WireProtocol::OpenAiChat => chat_to_responses_response(response, model),
+            WireProtocol::AnthropicMessages => {
+                let chat = anthropic_to_openai_response(response, model)?;
+                chat_to_responses_response(&chat, model)
+            }
+            WireProtocol::GeminiGenerateContent => {
+                let chat = gemini_to_openai_response(response, model)?;
+                chat_to_responses_response(&chat, model)
+            }
+        },
+        ClientEndpoint::Gemini | ClientEndpoint::GeminiStream => match upstream {
+            WireProtocol::GeminiGenerateContent => Ok(response.clone()),
+            WireProtocol::OpenAiChat => chat_to_gemini_response(response, model),
+            WireProtocol::AnthropicMessages => {
+                let chat = anthropic_to_openai_response(response, model)?;
+                chat_to_gemini_response(&chat, model)
+            }
+            WireProtocol::OpenAiResponses => Err(GatewayError::Unsupported(
+                "Responses upstream cannot answer a Gemini request".to_string(),
+            )),
+        },
+    }
+}
+
+fn stream_converter(
+    endpoint: ClientEndpoint,
+    upstream: WireProtocol,
+    model: &str,
+) -> Option<Box<dyn SseConverter>> {
+    let native = matches!(
+        (endpoint, upstream),
+        (ClientEndpoint::Chat, WireProtocol::OpenAiChat)
+            | (ClientEndpoint::Messages, WireProtocol::AnthropicMessages)
+            | (ClientEndpoint::Responses, WireProtocol::OpenAiResponses)
+            | (
+                ClientEndpoint::Gemini | ClientEndpoint::GeminiStream,
+                WireProtocol::GeminiGenerateContent
+            )
+    );
+    if native {
+        return None;
+    }
+    let converter: Box<dyn SseConverter> = match (endpoint, upstream) {
+        (ClientEndpoint::Chat, WireProtocol::AnthropicMessages) => {
+            Box::new(AnthropicToOpenAiStream::new(model))
+        }
+        (ClientEndpoint::Chat, WireProtocol::GeminiGenerateContent) => {
+            Box::new(GeminiToOpenAiStream::new(model))
+        }
+        (ClientEndpoint::Messages, WireProtocol::OpenAiChat) => {
+            Box::new(OpenAiToAnthropicStream::new(model))
+        }
+        (ClientEndpoint::Messages, WireProtocol::GeminiGenerateContent) => {
+            Box::new(ChainedConverter::new(
+                Box::new(GeminiToOpenAiStream::new(model)),
+                Box::new(OpenAiToAnthropicStream::new(model)),
+            ))
+        }
+        (ClientEndpoint::Responses, WireProtocol::OpenAiChat) => {
+            Box::new(OpenAiToResponsesStream::new(model))
+        }
+        (ClientEndpoint::Responses, WireProtocol::AnthropicMessages) => {
+            Box::new(ChainedConverter::new(
+                Box::new(AnthropicToOpenAiStream::new(model)),
+                Box::new(OpenAiToResponsesStream::new(model)),
+            ))
+        }
+        (ClientEndpoint::Responses, WireProtocol::GeminiGenerateContent) => {
+            Box::new(ChainedConverter::new(
+                Box::new(GeminiToOpenAiStream::new(model)),
+                Box::new(OpenAiToResponsesStream::new(model)),
+            ))
+        }
+        (ClientEndpoint::Gemini | ClientEndpoint::GeminiStream, WireProtocol::OpenAiChat) => {
+            Box::new(OpenAiToGeminiStream::new(model))
+        }
+        (
+            ClientEndpoint::Gemini | ClientEndpoint::GeminiStream,
+            WireProtocol::AnthropicMessages,
+        ) => Box::new(ChainedConverter::new(
+            Box::new(AnthropicToOpenAiStream::new(model)),
+            Box::new(OpenAiToGeminiStream::new(model)),
+        )),
+        _ => {
+            // Responses upstream for Chat/Messages/Gemini: use the Responses
+            // to OpenAI stream adapter as a last resort.
+            Box::new(ResponsesToOpenAiStream::new(model))
+        }
+    };
+    Some(converter)
+}
+
+fn usage_for_protocol(protocol: WireProtocol, value: &Value) -> Option<TokenUsage> {
+    match protocol {
+        WireProtocol::OpenAiChat | WireProtocol::OpenAiResponses => usage_from_openai(value),
+        WireProtocol::AnthropicMessages => usage_from_anthropic(value),
+        WireProtocol::GeminiGenerateContent => usage_from_gemini(value),
+    }
+}
+
+fn bare_model(requested: &str, account: &Account, provider_ids: &[String]) -> String {
+    if let Some(rest) = requested.strip_prefix(&format!("{}/", account.provider_id)) {
+        return rest.to_string();
+    }
+    if let Some((prefix, rest)) = requested.split_once('/')
+        && provider_ids.iter().any(|id| id == prefix)
+    {
+        return rest.to_string();
+    }
+    requested.to_string()
+}
+
+fn json_response(status: u16, value: &Value) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    (status, Json(value.clone())).into_response()
+}
+
+fn raw_response(status: u16, content_type: Option<&str>, bytes: Bytes) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    Response::builder()
+        .status(status)
+        .header(
+            "content-type",
+            content_type.unwrap_or("application/json; charset=utf-8"),
+        )
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+fn error_response(error: &GatewayError) -> Response {
+    let status =
+        StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = json!({
+        "error": {
+            "message": error.to_string(),
+            "type": error.error_type()
+        }
+    });
+    (status, Json(body)).into_response()
+}
+
+fn reject_response(status: u16, message: &str) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
+    let body = json!({
+        "error": { "message": message, "type": "hook_rejected" }
+    });
+    (status, Json(body)).into_response()
+}
+
+fn extract_error_message(bytes: &[u8]) -> String {
+    if let Ok(value) = serde_json::from_slice::<Value>(bytes)
+        && let Some(message) = value
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("message").and_then(Value::as_str))
+    {
+        return message.chars().take(200).collect();
+    }
+    String::from_utf8_lossy(bytes).chars().take(200).collect()
+}
+
+fn query_key(uri: &Uri) -> Option<&str> {
+    uri.query().and_then(|query| {
+        query.split('&').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == "key" && !value.is_empty()).then_some(value)
+        })
+    })
+}
+
+fn authorize(
+    state: &GatewayState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    peer: SocketAddr,
+) -> Result<AuthContext, GatewayError> {
+    let secret = extract_secret(
+        headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
+        headers
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok()),
+        headers
+            .get("x-goog-api-key")
+            .and_then(|value| value.to_str().ok()),
+        query_key(uri),
+    );
+    state
+        .authorizer
+        .authorize(secret.as_deref(), peer.ip().is_loopback())
+}
+
+/// Build the gateway router.
+pub fn build_router(state: Arc<GatewayState>) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/models", get(models))
+        .route("/v1/chat/completions", post(chat))
+        .route("/v1/responses", post(responses))
+        .route("/v1/messages", post(messages))
+        .route("/v1/embeddings", post(embeddings))
+        .route("/v1beta/models/{model_action}", post(gemini))
+        .with_state(state)
+}
+
+async fn health(State(state): State<Arc<GatewayState>>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_secs": state.started_at.elapsed().as_secs(),
+        "in_flight": state.ledger.total_in_flight()
+    }))
+}
+
+async fn models(
+    State(state): State<Arc<GatewayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Err(error) = authorize(&state, &headers, &uri, peer) {
+        return error_response(&error);
+    }
+    Json(json!({ "object": "list", "data": state.models() })).into_response()
+}
+
+async fn chat(
+    State(state): State<Arc<GatewayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    handle_proxy(state, peer, headers, uri, body, ClientEndpoint::Chat, None).await
+}
+
+async fn responses(
+    State(state): State<Arc<GatewayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    handle_proxy(
+        state,
+        peer,
+        headers,
+        uri,
+        body,
+        ClientEndpoint::Responses,
+        None,
+    )
+    .await
+}
+
+async fn messages(
+    State(state): State<Arc<GatewayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    handle_proxy(
+        state,
+        peer,
+        headers,
+        uri,
+        body,
+        ClientEndpoint::Messages,
+        None,
+    )
+    .await
+}
+
+async fn embeddings(
+    State(state): State<Arc<GatewayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    handle_proxy(
+        state,
+        peer,
+        headers,
+        uri,
+        body,
+        ClientEndpoint::Embeddings,
+        None,
+    )
+    .await
+}
+
+async fn gemini(
+    State(state): State<Arc<GatewayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    AxumPath(model_action): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    let (model, stream) = match model_action.rsplit_once(':') {
+        Some((model, "generateContent")) => (model.to_string(), false),
+        Some((model, "streamGenerateContent")) => (model.to_string(), true),
+        _ => {
+            return error_response(&GatewayError::BadRequest(format!(
+                "unknown Gemini action: {model_action}"
+            )));
+        }
+    };
+    let endpoint = if stream {
+        ClientEndpoint::GeminiStream
+    } else {
+        ClientEndpoint::Gemini
+    };
+    handle_proxy(state, peer, headers, uri, body, endpoint, Some(model)).await
+}
+
+async fn handle_proxy(
+    state: Arc<GatewayState>,
+    peer: SocketAddr,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+    endpoint: ClientEndpoint,
+    path_model: Option<String>,
+) -> Response {
+    match proxy_inner(state, peer, headers, uri, body, endpoint, path_model).await {
+        Ok(response) => response,
+        Err(error) => error_response(&error),
+    }
+}
+
+#[derive(Clone)]
+struct AttemptCandidate {
+    candidate: Candidate,
+    bare_model: String,
+    stream: bool,
+    request: ProviderRequest,
+}
+
+async fn proxy_inner(
+    state: Arc<GatewayState>,
+    peer: SocketAddr,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+    endpoint: ClientEndpoint,
+    path_model: Option<String>,
+) -> Result<Response, GatewayError> {
+    let auth = authorize(&state, &headers, &uri, peer)?;
+
+    let mut body_json: Value = if body.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|error| GatewayError::BadRequest(format!("invalid JSON body: {error}")))?
+    };
+    if !body_json.is_object() {
+        return Err(GatewayError::BadRequest(
+            "request body must be a JSON object".to_string(),
+        ));
+    }
+
+    let requested_model = if endpoint.is_gemini() {
+        path_model
+            .filter(|model| !model.is_empty())
+            .ok_or_else(|| GatewayError::BadRequest("missing model in path".to_string()))?
+    } else {
+        body_json
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| GatewayError::BadRequest("missing model".to_string()))?
+    };
+
+    let request_id = format!("req_{}", Uuid::new_v4().simple());
+    let header_pairs: Vec<(String, String)> = headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|text| (name.as_str().to_string(), text.to_string()))
+        })
+        .collect();
+    let mut hook_ctx = HookContext {
+        request_id: request_id.clone(),
+        model: requested_model.clone(),
+        protocol: endpoint.client_protocol(),
+        caller_key_id: auth.key_id.clone(),
+        body: body_json.clone(),
+        headers: header_pairs,
+    };
+    match state.hook.on_request(&mut hook_ctx).await? {
+        HookDecision::Continue => {}
+        HookDecision::ReplaceBody(replaced) => {
+            body_json = replaced;
+            hook_ctx.body = body_json.clone();
+        }
+        HookDecision::Reject { status, message } => {
+            return Ok(reject_response(status, &message));
+        }
+    }
+    let _ = state
+        .hook
+        .on_event(&HookEvent::RequestStarted {
+            request_id: request_id.clone(),
+        })
+        .await;
+
+    let candidates = state.candidates_for(endpoint, &requested_model);
+    if candidates.is_empty() {
+        return Err(GatewayError::NoAccount(requested_model));
+    }
+    let provider_ids = state.provider_ids();
+    let wants_stream = endpoint.wants_stream(&body_json);
+    let key_id = auth.key_id.clone().unwrap_or_else(|| "local".to_string());
+    let max_tokens = body_json
+        .get("max_tokens")
+        .or_else(|| body_json.get("max_output_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(1024)
+        .min(200_000);
+    let estimate = estimate_tokens(&body_json).saturating_add(max_tokens);
+    let mut guard = state.ledger.reserve(&key_id, estimate)?;
+
+    let mut excluded: HashSet<String> = HashSet::new();
+    let mut last_candidate: Option<AttemptCandidate> = None;
+    let mut last_status: Option<u16> = None;
+    let mut last_error: Option<GatewayError> = None;
+    let mut in_place_retries: usize = 0;
+    let mut total_attempts: usize = 0;
+    let max_total_attempts = candidates.len() + state.retry_count.unwrap_or(3) + 2;
+    let mut previous_breaker: Option<String> = None;
+
+    loop {
+        if total_attempts >= max_total_attempts {
+            break;
+        }
+        let fresh = candidates
+            .iter()
+            .find(|candidate| !excluded.contains(&candidate.key()))
+            .cloned();
+        let is_fresh = fresh.is_some();
+        let attempt = if let Some(candidate) = fresh {
+            let bare = bare_model(&requested_model, &candidate.account, &provider_ids);
+            match build_provider_request(
+                &candidate.account,
+                endpoint,
+                &bare,
+                &body_json,
+                wants_stream,
+            ) {
+                Ok(request) => AttemptCandidate {
+                    candidate,
+                    bare_model: bare,
+                    stream: wants_stream,
+                    request,
+                },
+                Err(error) => {
+                    guard.release();
+                    return Err(error);
+                }
+            }
+        } else if let Some(previous) = last_candidate.clone() {
+            let limit = state
+                .retry_count
+                .unwrap_or(if last_status == Some(429) { 3 } else { 2 });
+            if in_place_retries >= limit {
+                break;
+            }
+            let backoff_ms = 25u64
+                .saturating_mul(1u64 << in_place_retries.min(5))
+                .min(500);
+            sleep(Duration::from_millis(backoff_ms)).await;
+            in_place_retries += 1;
+            previous
+        } else {
+            break;
+        };
+
+        let breaker_key = format!(
+            "{:?}:{}",
+            attempt.candidate.protocol, attempt.candidate.account.id
+        );
+        if !state.breaker.allow(&breaker_key, Instant::now()) {
+            if is_fresh {
+                excluded.insert(attempt.candidate.key());
+                continue;
+            }
+            last_error = Some(GatewayError::CircuitOpen(breaker_key));
+            break;
+        }
+
+        total_attempts += 1;
+        let mut request = attempt.request.clone();
+        if let Some(replaced) = state.router.route_provider_request(&request).await? {
+            request = replaced;
+        }
+        if let Some(from) = previous_breaker.take() {
+            let _ = state
+                .hook
+                .on_event(&HookEvent::Failover {
+                    request_id: request_id.clone(),
+                    from,
+                    to: Some(breaker_key.clone()),
+                    status: last_status,
+                })
+                .await;
+        }
+
+        match state.upstream.send(&request).await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                if (200..300).contains(&status) {
+                    state.breaker.record_success(&breaker_key);
+                    if attempt.stream {
+                        let converter = stream_converter(
+                            endpoint,
+                            attempt.candidate.protocol,
+                            &attempt.bare_model,
+                        );
+                        let passthrough = converter.is_none();
+                        let stream_state = StreamState {
+                            upstream: response_stream(response),
+                            parser: SseParser::new(),
+                            converter,
+                            passthrough,
+                            usage_protocol: attempt.candidate.protocol,
+                            usage: TokenUsage::default(),
+                            guard: Some(guard),
+                            hook: state.hook.clone(),
+                            hook_ctx,
+                            status,
+                            finished: false,
+                        };
+                        let body_stream =
+                            futures::stream::unfold(stream_state, |mut stream_state| async move {
+                                stream_state
+                                    .next_bytes()
+                                    .await
+                                    .map(|item| (item, stream_state))
+                            });
+                        return Response::builder()
+                            .status(200)
+                            .header("content-type", "text/event-stream")
+                            .header("cache-control", "no-cache")
+                            .body(Body::from_stream(body_stream))
+                            .map_err(|error| GatewayError::InvalidResponse(error.to_string()));
+                    }
+                    let content_type = response
+                        .headers()
+                        .get("content-type")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string);
+                    let bytes = response
+                        .bytes()
+                        .await
+                        .map_err(|error| GatewayError::Transport(error.to_string()))?;
+                    let value: Value = match serde_json::from_slice(&bytes) {
+                        Ok(value) => value,
+                        Err(_error) => {
+                            guard.release();
+                            return Ok(raw_response(status, content_type.as_deref(), bytes));
+                        }
+                    };
+                    let mut usage = TokenUsage::default();
+                    if let Some(observed) = usage_for_protocol(attempt.candidate.protocol, &value) {
+                        usage.merge(observed);
+                    }
+                    let converted = match convert_response(
+                        endpoint,
+                        attempt.candidate.protocol,
+                        &value,
+                        &attempt.bare_model,
+                    ) {
+                        Ok(converted) => converted,
+                        Err(error) => {
+                            guard.release();
+                            return Err(error);
+                        }
+                    };
+                    let total_tokens = usage.total();
+                    guard.record_usage(usage);
+                    guard.settle();
+                    let _ = state.hook.on_response(&hook_ctx, status).await;
+                    let _ = state
+                        .hook
+                        .on_event(&HookEvent::ResponseFinished {
+                            request_id: request_id.clone(),
+                            status,
+                            total_tokens,
+                        })
+                        .await;
+                    return Ok(json_response(status, &converted));
+                }
+
+                let content_type = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string);
+                let retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok());
+                let bytes = response.bytes().await.unwrap_or_default();
+                if state.retry_codes.contains(&status) {
+                    let message = extract_error_message(&bytes);
+                    let opened = state.breaker.record_failure(&breaker_key, Instant::now());
+                    if opened {
+                        let _ = state
+                            .hook
+                            .on_event(&HookEvent::CircuitOpened {
+                                account_id: breaker_key.clone(),
+                            })
+                            .await;
+                    }
+                    last_status = Some(status);
+                    last_error = Some(GatewayError::Upstream { status, message });
+                    excluded.insert(attempt.candidate.key());
+                    previous_breaker = Some(breaker_key);
+                    last_candidate = Some(attempt);
+                    let has_fresh = candidates
+                        .iter()
+                        .any(|candidate| !excluded.contains(&candidate.key()));
+                    if !has_fresh && let Some(seconds) = retry_after {
+                        let capped = seconds.min(1);
+                        if capped > 0 {
+                            sleep(Duration::from_secs(capped)).await;
+                        }
+                    }
+                    continue;
+                }
+                guard.release();
+                let _ = state.hook.on_response(&hook_ctx, status).await;
+                return Ok(raw_response(status, content_type.as_deref(), bytes));
+            }
+            Err(error) => {
+                let opened = state.breaker.record_failure(&breaker_key, Instant::now());
+                if opened {
+                    let _ = state
+                        .hook
+                        .on_event(&HookEvent::CircuitOpened {
+                            account_id: breaker_key.clone(),
+                        })
+                        .await;
+                }
+                last_error = Some(error);
+                excluded.insert(attempt.candidate.key());
+                previous_breaker = Some(breaker_key);
+                last_candidate = Some(attempt);
+                continue;
+            }
+        }
+    }
+
+    guard.release();
+    Err(last_error.unwrap_or(GatewayError::NoAccount(requested_model)))
+}
+
+struct StreamState {
+    upstream: UpstreamBytes,
+    parser: SseParser,
+    converter: Option<Box<dyn SseConverter>>,
+    passthrough: bool,
+    usage_protocol: WireProtocol,
+    usage: TokenUsage,
+    guard: Option<QuotaGuard>,
+    hook: Arc<dyn GatewayHook>,
+    hook_ctx: HookContext,
+    status: u16,
+    finished: bool,
+}
+
+impl StreamState {
+    async fn next_bytes(&mut self) -> Option<Result<Bytes, std::io::Error>> {
+        loop {
+            match self.upstream.next().await {
+                Some(Ok(chunk)) => {
+                    if self.passthrough {
+                        for event in self.parser.push(&chunk) {
+                            if let Some(value) = event.json()
+                                && let Some(observed) =
+                                    usage_for_protocol(self.usage_protocol, &value)
+                            {
+                                self.usage.merge(observed);
+                            }
+                        }
+                        return Some(Ok(chunk));
+                    }
+                    let events = self.parser.push(&chunk);
+                    let mut out = Vec::new();
+                    for event in &events {
+                        if let Some(value) = event.json()
+                            && let Some(observed) = usage_for_protocol(self.usage_protocol, &value)
+                        {
+                            self.usage.merge(observed);
+                        }
+                        if let Some(converter) = self.converter.as_mut() {
+                            let converted = converter.feed(event);
+                            out.extend(encode_events(&converted));
+                        }
+                    }
+                    if !out.is_empty() {
+                        return Some(Ok(Bytes::from(out)));
+                    }
+                }
+                Some(Err(error)) => {
+                    self.settle(false).await;
+                    return Some(Err(std::io::Error::other(error.to_string())));
+                }
+                None => {
+                    if self.finished {
+                        return None;
+                    }
+                    self.finished = true;
+                    let mut out = Vec::new();
+                    if let Some(event) = self.parser.finish() {
+                        if self.passthrough {
+                            if let Some(value) = event.json()
+                                && let Some(observed) =
+                                    usage_for_protocol(self.usage_protocol, &value)
+                            {
+                                self.usage.merge(observed);
+                            }
+                        } else if let Some(converter) = self.converter.as_mut() {
+                            let converted = converter.feed(&event);
+                            out.extend(encode_events(&converted));
+                        }
+                    }
+                    if let Some(converter) = self.converter.as_mut() {
+                        let converted = converter.finish();
+                        out.extend(encode_events(&converted));
+                    }
+                    self.settle(true).await;
+                    if out.is_empty() {
+                        return None;
+                    }
+                    return Some(Ok(Bytes::from(out)));
+                }
+            }
+        }
+    }
+
+    async fn settle(&mut self, success: bool) {
+        let total_tokens = self.usage.total();
+        if let Some(mut guard) = self.guard.take() {
+            if success {
+                guard.record_usage(self.usage);
+                guard.settle();
+            } else {
+                guard.release();
+            }
+        }
+        let _ = self.hook.on_response(&self.hook_ctx, self.status).await;
+        let _ = self
+            .hook
+            .on_event(&HookEvent::ResponseFinished {
+                request_id: self.hook_ctx.request_id.clone(),
+                status: self.status,
+                total_tokens,
+            })
+            .await;
+    }
+}
+
+/// Encode one event as SSE bytes (helper for tests and plugins).
+pub fn sse_bytes(event: Option<&str>, data: &str) -> Bytes {
+    encode_event(event, data)
+}
+
+/// A single SSE event helper used by tests.
+pub fn sse_data_event(data: &str) -> SseEvent {
+    SseEvent {
+        event: None,
+        data: data.to_string(),
+        id: None,
+    }
+}
+
+/// Serve the gateway on `listener` until `shutdown` resolves, with connect
+/// info enabled so loopback/LAN policy can inspect the peer address.
+pub async fn serve_with_shutdown(
+    state: Arc<GatewayState>,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), GatewayError> {
+    let app = build_router(state);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
+    .map_err(|error| GatewayError::Config(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_codes_parse_lists_and_ranges() {
+        assert_eq!(
+            parse_retry_codes(Some("429, 500-502")),
+            vec![429, 500, 501, 502]
+        );
+        assert_eq!(
+            parse_retry_codes(Some("")),
+            vec![408, 429, 500, 502, 503, 504]
+        );
+        assert_eq!(parse_retry_codes(None), vec![408, 429, 500, 502, 503, 504]);
+    }
+
+    #[test]
+    fn bare_model_strips_known_provider_prefixes() {
+        let account = Account {
+            id: "acme".to_string(),
+            provider_id: "acme".to_string(),
+            provider_name: "Acme".to_string(),
+            protocol: WireProtocol::OpenAiChat,
+            base_url: "http://127.0.0.1/v1".to_string(),
+            key: String::new(),
+            priority: 0,
+            weight: 1,
+            models: Vec::new(),
+        };
+        let ids = vec!["acme".to_string(), "other".to_string()];
+        assert_eq!(bare_model("acme/gpt-4o", &account, &ids), "gpt-4o");
+        assert_eq!(bare_model("other/claude", &account, &ids), "claude");
+        assert_eq!(bare_model("gpt-4o", &account, &ids), "gpt-4o");
+        assert_eq!(bare_model("unknown/model", &account, &ids), "unknown/model");
+    }
+}

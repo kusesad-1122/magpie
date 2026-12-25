@@ -1,0 +1,122 @@
+{
+  "instructions": {
+    "synthetic": true
+  },
+  "mcp": [
+    {
+      "synthetic": true
+    }
+  ],
+  "skills": [
+    {
+      "synthetic": true
+    }
+  ],
+  "projects": [
+    {
+      "synthetic": true
+    }
+  ],
+  "hooks": [
+    {
+      "synthetic": true
+    }
+  ],
+  "env": [
+    {
+      "synthetic": true
+    }
+  ],
+  "subagents": [
+    {
+      "synthetic": true
+    }
+  ],
+  "commands": [
+    {
+      "synthetic": true
+    }
+  ],
+  "rules": [
+    {
+      "synthetic": true
+    }
+  ],
+  "plugins": [
+    {
+      "synthetic": true
+    }
+  ],
+  "applied": {
+    "k": {
+      "synthetic": true
+    }
+  },
+  "away": [
+    {
+      "synthetic": true
+    }
+  ],
+  "icons": {
+    "k": "v"
+  },
+  "skillGroups": [
+    {
+      "synthetic": true
+    }
+  ],
+  "copySkills": true,
+  "skillHow": {
+    "k": "v"
+  },
+  "sharedSkills": true,
+  "autoUpdateSkills": true,
+  "skillOwnWay": "synthetic",
+  "mcpHub": true,
+  "remoteAgents": [
+    "a"
+  ],
+  "remoteSeen": {
+    "k": "v"
+  },
+  "skillRouter": true,
+  "skillRouterName": "synthetic",
+  "pluginsOffered": [
+    "a"
+  ],
+  "bridgesOffered": [
+    "a"
+  ],
+  "artifactsOffered": true,
+  "artifactsWithdrawn": true,
+  "bridgesOn": [
+    "a"
+  ],
+  "borrowOn": [
+    "a"
+  ],
+  "borrowed": {
+    "k": {
+      "synthetic": true
+    }
+  },
+  "seenSkills": {
+    "k": [
+      "a"
+    ]
+  },
+  "wholeDirs": {
+    "k": [
+      "a"
+    ]
+  },
+  "foundLeft": [
+    "a"
+  ],
+  "foundSkip": [
+    "a"
+  ],
+  "futureField": {
+    "kept": true
+  }
+}

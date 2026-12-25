@@ -1,0 +1,616 @@
+{
+  "theme": "synthetic",
+  "colorblind": true,
+  "reduceMotion": true,
+  "noBird": true,
+  "noSavings": true,
+  "noSavingsCard": true,
+  "noSavingsPanel": true,
+  "noGroupSavings": true,
+  "noGroupTokens": true,
+  "noNameLinks": true,
+  "contrast": "synthetic",
+  "accent": "synthetic",
+  "wallpaper": 1,
+  "wallpaperShow": 1,
+  "wallpaperDir": "synthetic",
+  "wallpaperFile": "synthetic",
+  "wallpaperOrder": "synthetic",
+  "wallpaperOff": true,
+  "lang": "synthetic",
+  "tray": "synthetic",
+  "trayNoActivity": true,
+  "panelShortcut": "synthetic",
+  "sessionTerminal": "synthetic",
+  "currency": "synthetic",
+  "totalCurrency": "synthetic",
+  "trayCurrency": "synthetic",
+  "chineseUnits": true,
+  "inUncached": true,
+  "cardHide": [
+    "a"
+  ],
+  "cardColumns": 1,
+  "dayStart": 1,
+  "timeZone": "synthetic",
+  "clockZones": {
+    "k": "v"
+  },
+  "dock": true,
+  "dockWindow": true,
+  "dockNever": true,
+  "dockSettled": true,
+  "openInTray": true,
+  "proxy": "synthetic",
+  "proxyCustom": "synthetic",
+  "pluginProxy": "synthetic",
+  "pluginProxyCustom": "synthetic",
+  "updateProxy": "synthetic",
+  "updateProxyCustom": "synthetic",
+  "syncProxy": "synthetic",
+  "syncProxyCustom": "synthetic",
+  "updateSource": "synthetic",
+  "updateHook": "synthetic",
+  "updateHookToken": "synthetic",
+  "proxies": [
+    {
+      "synthetic": true
+    }
+  ],
+  "proxyNames": {
+    "k": "v"
+  },
+  "otel": {
+    "enabled": true,
+    "endpoint": "synthetic",
+    "headers": {
+      "k": "v"
+    },
+    "metrics": true,
+    "sessions": true,
+    "bodies": true,
+    "bodiesWhole": true
+  },
+  "githubToken": "synthetic",
+  "redact": true,
+  "maskingOff": true,
+  "redactModelScore": {
+    "k": 0.5
+  },
+  "redactShape": true,
+  "redactModel": true,
+  "redactModelName": "synthetic",
+  "redactModelOff": true,
+  "redactModelAuto": true,
+  "agentRedact": {
+    "k": "v"
+  },
+  "redactModelDir": "synthetic",
+  "redactModelDevice": "synthetic",
+  "redactPersonal": true,
+  "redactKinds": {
+    "k": true
+  },
+  "redactWords": [
+    "a"
+  ],
+  "redactWordsAnyCase": true,
+  "redactWordsWhole": true,
+  "redactRules": [
+    {
+      "synthetic": true
+    }
+  ],
+  "redactImagesOff": true,
+  "redactImagesStrict": true,
+  "redactNewGroups": true,
+  "imageReaderSystem": true,
+  "redactActions": {
+    "k": "v"
+  },
+  "redactAllow": [
+    "a"
+  ],
+  "redactRouteTo": "synthetic",
+  "lan": true,
+  "lanKey": "synthetic",
+  "corsOrigins": [
+    "a"
+  ],
+  "allowIPs": [
+    "a"
+  ],
+  "mtls": true,
+  "tunnels": true,
+  "localKey": true,
+  "https": true,
+  "fetchPrivate": [
+    "a"
+  ],
+  "routerNote": "synthetic",
+  "routerAllTools": true,
+  "routerNoCode": true,
+  "mcpTelemetry": true,
+  "name": "synthetic",
+  "port": 1,
+  "lanKeyId": "synthetic",
+  "hideRequestText": true,
+  "showRequestText": true,
+  "requestArchive": true,
+  "requestArchiveMaxMB": 1,
+  "requestArchiveMB": 1,
+  "requestArchiveLocal": true,
+  "requestArchiveLocalMB": 1,
+  "gatewayConversations": true,
+  "gatewayKeepDays": 1,
+  "gatewayKeepMB": 1,
+  "sessionReads": {
+    "asked": true,
+    "all": true,
+    "agents": {
+      "k": true
+    },
+    "kept": {
+      "k": true
+    }
+  },
+  "codexWarmup": "synthetic",
+  "claudeWarmup": "synthetic",
+  "codexWarmAt": "synthetic",
+  "claudeWarmAt": "synthetic",
+  "codexWarmAts": [
+    "a"
+  ],
+  "claudeWarmAts": [
+    "a"
+  ],
+  "codexWarmAtOf": {
+    "k": "v"
+  },
+  "claudeWarmAtOf": {
+    "k": "v"
+  },
+  "codexAutoReset": [
+    "a"
+  ],
+  "codexAutoResetOnly": {
+    "k": "v"
+  },
+  "codexResetLead": 1,
+  "codexResetDaysLeast": 1,
+  "codexResetDaysMost": 1,
+  "codexResetWait": 1,
+  "codexNoCredits": [
+    "a"
+  ],
+  "codexCreditsLast": [
+    "a"
+  ],
+  "codexCreditsFirst": [
+    "a"
+  ],
+  "pluginSpendsWallet": [
+    "a"
+  ],
+  "workbuddyCheckin": true,
+  "traeCheckin": true,
+  "minimaxCheckin": true,
+  "qoderCheckin": true,
+  "pluginCheckins": {
+    "k": true
+  },
+  "pluginOptions": {
+    "k": {
+      "k": true
+    }
+  },
+  "checkinOff": [
+    "a"
+  ],
+  "checkinAllOff": [
+    "a"
+  ],
+  "checkinAllOffBy": [
+    "a"
+  ],
+  "checkinAt": "synthetic",
+  "checkinAtOf": {
+    "k": "v"
+  },
+  "relayCheckins": {
+    "k": true
+  },
+  "replyModel": "synthetic",
+  "conciseOutput": true,
+  "memberModel": true,
+  "noLoopGuard": true,
+  "claudeLeanPrompt": true,
+  "claudeNoExtraUsage": true,
+  "claudeRegionHold": true,
+  "claudeWaysOut": [
+    "a"
+  ],
+  "claudePrintMode": true,
+  "claudeRunsMost": 1,
+  "claudeCodeNoDownload": true,
+  "refusalRetries": 1,
+  "retryAfterCap": 1,
+  "keepHeldAfter": 1,
+  "retryCount": 1,
+  "retryCodes": "synthetic",
+  "passCodes": "synthetic",
+  "noAccountDiscovery": true,
+  "signInLinkOnly": true,
+  "skillCheckOff": true,
+  "noStats": true,
+  "noUsageStats": true,
+  "agentTelemetryOff": true,
+  "noUpdatePill": true,
+  "updateSkip": "synthetic",
+  "whatsNew": "synthetic",
+  "noWhatsNew": true,
+  "noAutoUpdate": true,
+  "updateEvery": 1,
+  "noAutoDownload": true,
+  "autoRestart": true,
+  "updateMirror": "synthetic",
+  "updateChannel": "synthetic",
+  "vision": "synthetic",
+  "visionEffort": "synthetic",
+  "translate": "synthetic",
+  "translateOK": true,
+  "translateSkills": {
+    "k": "v"
+  },
+  "groupDraft": "synthetic",
+  "groupDraftEffort": "synthetic",
+  "imageGen": "synthetic",
+  "videoGen": "synthetic",
+  "speechToText": "synthetic",
+  "textToSpeech": "synthetic",
+  "imageTimeout": 1,
+  "imageResolution": "synthetic",
+  "classifyTimeout": 1,
+  "groupSink": true,
+  "groupFirstToken": 1,
+  "groupPatience": 1,
+  "fallback": [
+    "a"
+  ],
+  "busyLoad": 1,
+  "searcher": "synthetic",
+  "searcherThen": [
+    "a"
+  ],
+  "searcherEffort": "synthetic",
+  "searchFirst": "synthetic",
+  "searchAll": true,
+  "searchFetch": true,
+  "searchCount": 1,
+  "pageReader": "synthetic",
+  "trayUsages": [
+    "a"
+  ],
+  "trayUsage": "synthetic",
+  "trayUsageEvery": 1,
+  "trayNoLogos": true,
+  "trayNoBird": true,
+  "trayAnthropicMark": true,
+  "trayNoNumber": true,
+  "trayPace": true,
+  "trayNoCost": true,
+  "trayWindows": {
+    "k": [
+      "a"
+    ]
+  },
+  "lightweight": true,
+  "gpuRendering": true,
+  "quitNoAsk": true,
+  "restoreOnQuit": true,
+  "keepAwake": true,
+  "noWSLAgents": true,
+  "keepAwakeDisplay": true,
+  "gatewayMode": "synthetic",
+  "quotaLeft": true,
+  "quotaReads": "synthetic",
+  "claudeReads": "synthetic",
+  "quotaEvery": 1,
+  "usageAlert": 1,
+  "balanceAlert": 0.5,
+  "resetReminder": 1,
+  "turnDoneAlert": 1,
+  "maskAlert": true,
+  "barkServer": "synthetic",
+  "barkKey": "synthetic",
+  "barkDaily": "synthetic",
+  "telegramToken": "synthetic",
+  "telegramChat": "synthetic",
+  "discordWebhook": "synthetic",
+  "telegramAPI": "synthetic",
+  "pushoverToken": "synthetic",
+  "pushoverUser": "synthetic",
+  "dingtalkWebhook": "synthetic",
+  "dingtalkSecret": "synthetic",
+  "serverChanKey": "synthetic",
+  "plainNames": true,
+  "plainOwnNames": true,
+  "idNames": true,
+  "providerFirst": true,
+  "agentSuffix": {
+    "k": "v"
+  },
+  "bareModelIDs": true,
+  "bareModelIDsOnly": true,
+  "codexAgentsV1": true,
+  "codexTitles": "synthetic",
+  "codexDescriptions": "synthetic",
+  "codexPredictions": "synthetic",
+  "codexAutoReview": "synthetic",
+  "codexImages": "synthetic",
+  "codexSubagentModel": "synthetic",
+  "codexServiceTier": "synthetic",
+  "codexClient": "synthetic",
+  "codexDaybreak": "synthetic",
+  "orcaCodexAsTUI": true,
+  "codexOpen": "synthetic",
+  "desktopSubagentModel": "synthetic",
+  "agySubagentModel": "synthetic",
+  "desktopGateway": "synthetic",
+  "desktopSubagentEffort": "synthetic",
+  "dshCompactModel": "synthetic",
+  "codexCompactModel": "synthetic",
+  "codexSuggestions": "synthetic",
+  "fullContext": true,
+  "defaultWindow": true,
+  "desktopLongest": true,
+  "desktopIsolated": true,
+  "desktopIsolatedClaude": true,
+  "desktopIsolatedClaudeChosen": true,
+  "guideHidden": true,
+  "panelArtHidden": true,
+  "useFor": [
+    "a"
+  ],
+  "useForChosen": true,
+  "useForShown": [
+    "a"
+  ],
+  "useForLeft": [
+    "a"
+  ],
+  "useForHintOff": true,
+  "compactAt": 1,
+  "contextCap": 1,
+  "contextCapAll": true,
+  "agentCompacts": {
+    "k": {
+      "synthetic": true
+    }
+  },
+  "agentCompactPcts": {
+    "k": 1
+  },
+  "agentContexts": {
+    "k": {
+      "k": 1
+    }
+  },
+  "codexAsyncCompact": true,
+  "codexAsyncCompactPercent": 1,
+  "chinaMirror": true,
+  "npmRegistry": "synthetic",
+  "textSize": 1,
+  "uiFont": {
+    "synthetic": true
+  },
+  "codeFont": {
+    "synthetic": true
+  },
+  "fallbackFont": "synthetic",
+  "agentOrder": [
+    "a"
+  ],
+  "agentsHidden": [
+    "a"
+  ],
+  "agentsShown": [
+    "a"
+  ],
+  "agentsHere": [
+    "a"
+  ],
+  "usageOrder": [
+    "a"
+  ],
+  "pluginPageOrder": [
+    "a"
+  ],
+  "pluginPagesFolded": true,
+  "navFolded": [
+    "a"
+  ],
+  "gatewayKeysUsageHidden": true,
+  "providerGroups": [
+    {
+      "synthetic": true
+    }
+  ],
+  "providerUngroupedAt": 1,
+  "providerUngroupedFolded": true,
+  "panelUsageHidden": [
+    "a"
+  ],
+  "usageAgentsHidden": [
+    "a"
+  ],
+  "usageCardsHidden": [
+    "a"
+  ],
+  "usageWindowsHidden": [
+    "a"
+  ],
+  "usageBound": {
+    "k": "v"
+  },
+  "clientAgents": {
+    "k": "v"
+  },
+  "clientLooks": {
+    "k": {
+      "synthetic": true
+    }
+  },
+  "usageCleared": [
+    {
+      "synthetic": true
+    }
+  ],
+  "visible": {
+    "k": [
+      "a"
+    ]
+  },
+  "hiddenModels": {
+    "k": [
+      "a"
+    ]
+  },
+  "disabledModels": [
+    "a"
+  ],
+  "pickedModels": {
+    "k": [
+      "a"
+    ]
+  },
+  "picksJoin": [
+    "a"
+  ],
+  "ownModelsHidden": [
+    "a"
+  ],
+  "ownModelsShown": [
+    "a"
+  ],
+  "pickerTiersHidden": [
+    "a"
+  ],
+  "agentEfforts": {
+    "k": "v"
+  },
+  "orderedModels": {
+    "k": [
+      "a"
+    ]
+  },
+  "fastPicks": {
+    "k": [
+      "a"
+    ]
+  },
+  "ultraPicks": {
+    "k": [
+      "a"
+    ]
+  },
+  "modelNames": {
+    "k": "v"
+  },
+  "modelEfforts": {
+    "k": [
+      "a"
+    ]
+  },
+  "modelEffortOverrides": {
+    "k": [
+      "a"
+    ]
+  },
+  "modelReasonless": {
+    "k": true
+  },
+  "modelImages": {
+    "k": true
+  },
+  "modelPrices": {
+    "k": {
+      "synthetic": true
+    }
+  },
+  "modelOutputs": {
+    "k": 1
+  },
+  "modelCompacts": {
+    "k": 1
+  },
+  "modelWires": {
+    "k": "v"
+  },
+  "modelIDs": {
+    "k": "v"
+  },
+  "modelAPIs": {
+    "k": "v"
+  },
+  "modelSameAs": {
+    "k": "v"
+  },
+  "usageAliases": {
+    "k": "v"
+  },
+  "modelHeaders": {
+    "k": {
+      "k": "v"
+    }
+  },
+  "modelSystemPrompts": {
+    "k": "v"
+  },
+  "modelNotes": {
+    "k": "v"
+  },
+  "modelTiers": {
+    "k": "v"
+  },
+  "modelEffortDeciders": {
+    "k": "v"
+  },
+  "modelFastOffered": {
+    "k": true
+  },
+  "modelKinds": {
+    "k": "v"
+  },
+  "modelUpstreams": {
+    "k": "v"
+  },
+  "modelProxies": {
+    "k": "v"
+  },
+  "window": [
+    1
+  ],
+  "windowMaximised": true,
+  "windowAt": [
+    1
+  ],
+  "onTop": true,
+  "skydive": true,
+  "skydivePrefs": {
+    "by": "synthetic",
+    "model": "synthetic",
+    "account": "synthetic",
+    "language": "synthetic",
+    "speed": "synthetic",
+    "display": {
+      "synthetic": true
+    },
+    "knowsAll": true,
+    "instructions": "synthetic",
+    "folder": "synthetic",
+    "seeComposer": true,
+    "shortcut": "synthetic",
+    "noMemory": true
+  }
+}

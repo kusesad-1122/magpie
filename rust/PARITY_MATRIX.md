@@ -13,12 +13,17 @@
 | 测试 `.go` 文件 | 7932 |
 | 已映射顶层包 | 143 / 143 |
 | 未映射顶层包 | 0 |
-| 状态 `P0`（Phase 0 基线已采集） | 4 |
-| 状态 `TODO`（待后续 Phase 实现） | 139 |
+| 状态 `P0`（Phase 0 基线已采集） | 3 |
+| 状态 `DONE(P1)`（Phase 1 已实现且有测试覆盖） | 2 |
+| 状态 `PARTIAL(P1)`（Phase 1 部分实现，缺口见备注） | 9 |
+| 状态 `TODO(P1)`（Phase 1 待实现） | 51 |
+| 状态 `TODO(P2–P4)`（后续阶段待实现） | 78 |
 
 ### 状态图例
 
 - `P0`：Phase 0 已采集基线事实或交付基础模块（详见备注），完整功能仍待对应 Phase。
+- `DONE(P1)`：Phase 1 已按 1:1 实现并有单元/集成测试覆盖。
+- `PARTIAL(P1)`：Phase 1 核心已实现并有测试覆盖，缺口见备注。
 - `TODO(P1)` / `TODO(P2)` / `TODO(P3)` / `TODO(P4)`：规划在对应 Phase 实现，尚未开始。
 
 ## 2. 阶段总览
@@ -35,12 +40,12 @@
 
 | Go 包目录 | 层级 | Import Path | `.go`（非测试/测试） | Rust crate | 阶段 | 状态 | 备注 |
 |---|---|---|---:|---|---|---|---|
-| `internal/access` | 顶层 | `github.com/yetone/magpie/internal/access` | 14/39 | `magpie-gateway` | P1 | TODO(P1) | 网关签发的命名 API key 与访问控制 |
+| `internal/access` | 顶层 | `github.com/yetone/magpie/internal/access` | 14/39 | `magpie-gateway` | P1 | PARTIAL(P1) | caller-key 鉴权 / localKey / LAN 策略与 moka 缓存已测；命名 API key 签发未移植 |
 | `internal/agent` | 顶层 | `github.com/yetone/magpie/internal/agent` | 273/764 | `magpie-agent` | P4 | TODO(P4) | Agent 运行时与接线核心 |
 | `internal/agentenv` | 顶层 | `github.com/yetone/magpie/internal/agentenv` | 1/2 | `magpie-agent` | P4 | TODO(P4) | Agent 环境变量发现 |
 | `internal/agentplug` | 顶层 | `github.com/yetone/magpie/internal/agentplug` | 1/5 | `magpie-agent` | P4 | TODO(P4) | 插件声明的 Agent 模块运行 |
 | `internal/androiddns` | 顶层 | `github.com/yetone/magpie/internal/androiddns` | 4/2 | `magpie-core` | P1 | TODO(P1) | Android 无 /etc/resolv.conf 的解析器适配（macOS 不启用） |
-| `internal/appdir` | 顶层 | `github.com/yetone/magpie/internal/appdir` | 32/22 | `magpie-core` | P1 | TODO(P1) | Magpie 数据目录解析（~/.config/magpie 兼容） |
+| `internal/appdir` | 顶层 | `github.com/yetone/magpie/internal/appdir` | 32/22 | `magpie-core` | P1 | PARTIAL(P1) | 配置目录解析 + MAGPIE_CONFIG_DIR 隔离已测；portable/平台分支未全量移植 |
 | `internal/applog` | 顶层 | `github.com/yetone/magpie/internal/applog` | 7/2 | `magpie-core` | P1 | TODO(P1) | 桌面应用日志写入文件与 stderr |
 | `internal/artifact` | 顶层 | `github.com/yetone/magpie/internal/artifact` | 38/55 | `magpie-web` | P4 | TODO(P4) | 产物预览与文件服务 |
 | `internal/artifact/linktest` | 嵌套 | `github.com/yetone/magpie/internal/artifact/linktest` | 1/0 | `magpie-web` | P4 | TODO(P4) | 嵌套子包（随顶层映射） |
@@ -52,7 +57,7 @@
 | `internal/bridgesid` | 顶层 | `github.com/yetone/magpie/internal/bridgesid` | 1/2 | `magpie-agent` | P4 | TODO(P4) | Claude 订阅桥会话 ID 识别 |
 | `internal/browserext` | 顶层 | `github.com/yetone/magpie/internal/browserext` | 1/6 | `magpie-web` | P4 | TODO(P4) | Magpie Browser 扩展桥接 |
 | `internal/browsermcp` | 顶层 | `github.com/yetone/magpie/internal/browsermcp` | 3/4 | `magpie-agent` | P4 | TODO(P4) | 浏览器 MCP stdio 服务器 |
-| `internal/budget` | 顶层 | `github.com/yetone/magpie/internal/budget` | 2/13 | `magpie-gateway` | P1 | TODO(P1) | 网关 key 额度上限与窗口统计 |
+| `internal/budget` | 顶层 | `github.com/yetone/magpie/internal/budget` | 2/13 | `magpie-gateway` | P1 | PARTIAL(P1) | ledger 预扣/释放 QuotaGuard 已测；窗口统计与 key 上限部分实现 |
 | `internal/capre` | 顶层 | `github.com/yetone/magpie/internal/capre` | 1/2 | `magpie-core` | P1 | TODO(P1) | 有界长度正则编译辅助 |
 | `internal/catalog` | 顶层 | `github.com/yetone/magpie/internal/catalog` | 39/90 | `magpie-core` | P1 | TODO(P1) | 供应商/模型目录 |
 | `internal/ccswitchlink` | 顶层 | `github.com/yetone/magpie/internal/ccswitchlink` | 5/4 | `magpie-app` | P4 | TODO(P4) | CC Switch ccswitch:// 链接交还 |
@@ -62,7 +67,7 @@
 | `internal/claudemem` | 顶层 | `github.com/yetone/magpie/internal/claudemem` | 2/1 | `magpie-agent` | P4 | TODO(P4) | claude-mem 记忆读取 |
 | `internal/claudeseal` | 顶层 | `github.com/yetone/magpie/internal/claudeseal` | 1/0 | `magpie-gateway` | P1 | TODO(P1) | Claude 签名思考块透传 |
 | `internal/claudetui` | 顶层 | `github.com/yetone/magpie/internal/claudetui` | 11/18 | `magpie-tui` | P4 | TODO(P4) | Claude 终端 UI 集成 |
-| `internal/cli` | 顶层 | `github.com/yetone/magpie/internal/cli` | 99/272 | `magpie-app` | P1 | TODO(P1) | CLI 子命令与 serve 入口 |
+| `internal/cli` | 顶层 | `github.com/yetone/magpie/internal/cli` | 99/272 | `magpie-app` | P1 | PARTIAL(P1) | serve/status/models/config validate|diff/caller-key list 已测；其余子命令待 P4 |
 | `internal/clientapp` | 顶层 | `github.com/yetone/magpie/internal/clientapp` | 9/6 | `magpie-agent` | P4 | TODO(P4) | Claude Desktop 等客户端接入 |
 | `internal/coderun` | 顶层 | `github.com/yetone/magpie/internal/coderun` | 2/1 | `magpie-agent` | P4 | TODO(P4) | 编码 Agent 执行器 |
 | `internal/codexcat` | 顶层 | `github.com/yetone/magpie/internal/codexcat` | 5/33 | `magpie-gateway` | P1 | TODO(P1) | Codex 模型目录与能力表 |
@@ -80,11 +85,11 @@
 | `internal/egress` | 顶层 | `github.com/yetone/magpie/internal/egress` | 2/3 | `magpie-core` | P1 | TODO(P1) | 本机出口与代理探测 |
 | `internal/farend` | 顶层 | `github.com/yetone/magpie/internal/farend` | 2/1 | `magpie-core` | P1 | TODO(P1) | Unix socket 对端进程识别 |
 | `internal/fasttools` | 顶层 | `github.com/yetone/magpie/internal/fasttools` | 10/3 | `magpie-gateway` | P1 | TODO(P1) | 网关内置快速工具 |
-| `internal/filelock` | 顶层 | `github.com/yetone/magpie/internal/filelock` | 3/2 | `magpie-storage` | P1 | TODO(P1) | 跨进程文件锁 |
+| `internal/filelock` | 顶层 | `github.com/yetone/magpie/internal/filelock` | 3/2 | `magpie-storage` | P1 | DONE(P1) | 跨进程文件锁 |
 | `internal/filememo` | 顶层 | `github.com/yetone/magpie/internal/filememo` | 4/10 | `magpie-storage` | P1 | TODO(P1) | 按文件 mtime 缓存的解析结果 |
 | `internal/fonts` | 顶层 | `github.com/yetone/magpie/internal/fonts` | 5/4 | `magpie-gui` | P3 | TODO(P3) | 已安装字体列表（仅名称与 CSS traits） |
 | `internal/fx` | 顶层 | `github.com/yetone/magpie/internal/fx` | 1/2 | `magpie-core` | P1 | TODO(P1) | 美元/人民币汇率 |
-| `internal/gateway` | 顶层 | `github.com/yetone/magpie/internal/gateway` | 656/2281 | `magpie-gateway` | P1 | TODO(P1) | 本地网关主体：多协议、SSE、账号池、故障转移 |
+| `internal/gateway` | 顶层 | `github.com/yetone/magpie/internal/gateway` | 656/2281 | `magpie-gateway` | P1 | PARTIAL(P1) | 多协议/SSE/账号池/熔断/账本已测并通过 Go 差分；models 命名与插件钩子为 Noop |
 | `internal/gatewaymode` | 顶层 | `github.com/yetone/magpie/internal/gatewaymode` | 1/2 | `magpie-gateway` | P1 | TODO(P1) | 局域网网关模式判定 |
 | `internal/ghtoken` | 顶层 | `github.com/yetone/magpie/internal/ghtoken` | 1/2 | `magpie-sync` | P4 | TODO(P4) | GitHub REST API token 注入 |
 | `internal/gitaddr` | 顶层 | `github.com/yetone/magpie/internal/gitaddr` | 1/2 | `magpie-core` | P1 | TODO(P1) | Git 地址 user 段解析 |
@@ -148,14 +153,14 @@
 | `internal/proc` | 顶层 | `github.com/yetone/magpie/internal/proc` | 106/63 | `magpie-core` | P1 | TODO(P1) | 进程管理工具 |
 | `internal/proc/bare` | 嵌套 | `github.com/yetone/magpie/internal/proc/bare` | 3/2 | `magpie-core` | P1 | TODO(P1) | 嵌套子包（随顶层映射） |
 | `internal/profile` | 顶层 | `github.com/yetone/magpie/internal/profile` | 2/10 | `magpie-core` | P1 | TODO(P1) | 配置档案（profile）读写 |
-| `internal/provider` | 顶层 | `github.com/yetone/magpie/internal/provider` | 502/1153 | `magpie-gateway` | P1 | TODO(P1) | 供应商适配器与模型协议实现 |
+| `internal/provider` | 顶层 | `github.com/yetone/magpie/internal/provider` | 502/1153 | `magpie-gateway` | P1 | PARTIAL(P1) | providers.json 173+54 字段 schema、模型匹配与账号池已测；部分厂商适配器未移植 |
 | `internal/qoder` | 顶层 | `github.com/yetone/magpie/internal/qoder` | 1/0 | `magpie-plugin-bun` | P2 | TODO(P2) | Qoder 内置账号迁移到插件 |
 | `internal/ramuse` | 顶层 | `github.com/yetone/magpie/internal/ramuse` | 1/2 | `magpie-app` | P3 | TODO(P3) | 进程内存占用测量 |
 | `internal/redact` | 顶层 | `github.com/yetone/magpie/internal/redact` | 43/126 | `magpie-agent` | P4 | TODO(P4) | 请求/响应隐私脱敏 |
 | `internal/rosetta` | 顶层 | `github.com/yetone/magpie/internal/rosetta` | 2/0 | `magpie-core` | P1 | TODO(P1) | Rosetta 运行判定 |
-| `internal/routes` | 顶层 | `github.com/yetone/magpie/internal/routes` | 5/14 | `magpie-gateway` | P1 | TODO(P1) | 网关路由表与模型映射 |
+| `internal/routes` | 顶层 | `github.com/yetone/magpie/internal/routes` | 5/14 | `magpie-gateway` | P1 | PARTIAL(P1) | 模型→provider 前缀/通配匹配与故障转移已测；完整路由表部分实现 |
 | `internal/sessions` | 顶层 | `github.com/yetone/magpie/internal/sessions` | 177/330 | `magpie-agent` | P4 | TODO(P4) | Agent 会话读取与管理 |
-| `internal/settings` | 顶层 | `github.com/yetone/magpie/internal/settings` | 19/64 | `magpie-core` | P1 | P0 | Phase 0: v0.1.5447 schema 字段 diff；完整配置兼容 Phase 1 |
+| `internal/settings` | 顶层 | `github.com/yetone/magpie/internal/settings` | 19/64 | `magpie-core` | P1 | PARTIAL(P1) | 346-tag Settings + extra 无损往返与 0600 原子写已测；热重载/事件未移植 |
 | `internal/settingsapi` | 顶层 | `github.com/yetone/magpie/internal/settingsapi` | 1/3 | `magpie-web` | P4 | TODO(P4) | POST /api/settings 保存校验 |
 | `internal/settingsmcp` | 顶层 | `github.com/yetone/magpie/internal/settingsmcp` | 1/1 | `magpie-agent` | P4 | TODO(P4) | settings MCP stdio 服务器 |
 | `internal/shortcut` | 顶层 | `github.com/yetone/magpie/internal/shortcut` | 3/4 | `magpie-app` | P4 | TODO(P4) | Windows 开始菜单快捷方式 |
@@ -173,7 +178,7 @@
 | `internal/skydive/relay` | 嵌套 | `github.com/yetone/magpie/internal/skydive/relay` | 1/3 | `magpie-gui` | P3 | TODO(P3) | 嵌套子包（随顶层映射） |
 | `internal/skydive/turn` | 嵌套 | `github.com/yetone/magpie/internal/skydive/turn` | 1/2 | `magpie-gui` | P3 | TODO(P3) | 嵌套子包（随顶层映射） |
 | `internal/source` | 顶层 | `github.com/yetone/magpie/internal/source` | 1/2 | `magpie-core` | P1 | TODO(P1) | 下载源与镜像回退 |
-| `internal/sqlitedb` | 顶层 | `github.com/yetone/magpie/internal/sqlitedb` | 2/2 | `magpie-storage` | P1 | TODO(P1) | SQLite 封装（rusqlite WAL 替代 modernc.org/sqlite） |
+| `internal/sqlitedb` | 顶层 | `github.com/yetone/magpie/internal/sqlitedb` | 2/2 | `magpie-storage` | P1 | DONE(P1) | rusqlite WAL + busy_timeout + 同步模式封装已测（替代 modernc.org/sqlite） |
 | `internal/stall` | 顶层 | `github.com/yetone/magpie/internal/stall` | 1/2 | `magpie-core` | P1 | TODO(P1) | 下载停滞检测 |
 | `internal/stats` | 顶层 | `github.com/yetone/magpie/internal/stats` | 3/3 | `magpie-gateway` | P1 | TODO(P1) | 网关统计聚合 |
 | `internal/steady` | 顶层 | `github.com/yetone/magpie/internal/steady` | 1/5 | `magpie-storage` | P1 | TODO(P1) | 被并发替换文件的稳定读取/替换 |
@@ -195,7 +200,7 @@
 | `internal/update/launcher` | 嵌套 | `github.com/yetone/magpie/internal/update/launcher` | 3/2 | `magpie-app` | P4 | TODO(P4) | 嵌套子包（随顶层映射） |
 | `internal/upstream` | 顶层 | `github.com/yetone/magpie/internal/upstream` | 1/2 | `magpie-gateway` | P1 | TODO(P1) | 供应商状态页探测 |
 | `internal/urlmemo` | 顶层 | `github.com/yetone/magpie/internal/urlmemo` | 1/4 | `magpie-core` | P1 | TODO(P1) | URL 解析缓存 |
-| `internal/usage` | 顶层 | `github.com/yetone/magpie/internal/usage` | 93/241 | `magpie-gateway` | P1 | TODO(P1) | 用量记录与计费统计 |
+| `internal/usage` | 顶层 | `github.com/yetone/magpie/internal/usage` | 93/241 | `magpie-gateway` | P1 | PARTIAL(P1) | TokenUsage 解析、SSE usage 统计与 SQLite 账本已测；完整计费/统计聚合待补 |
 | `internal/usageapi` | 顶层 | `github.com/yetone/magpie/internal/usageapi` | 9/19 | `magpie-web` | P4 | TODO(P4) | Usage 页面 API |
 | `internal/videoread` | 顶层 | `github.com/yetone/magpie/internal/videoread` | 12/6 | `magpie-core` | P4 | TODO(P4) | 视频内容读取 |
 | `internal/webview2env` | 顶层 | `github.com/yetone/magpie/internal/webview2env` | 1/0 | `magpie-app` | P4 | TODO(P4) | 旧 WebView2 环境变量兼容（macOS 不启用） |

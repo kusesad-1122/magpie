@@ -44,8 +44,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "access" => entry(
             "magpie-gateway",
             "P1",
-            "TODO(P1)",
-            "网关签发的命名 API key 与访问控制",
+            "PARTIAL(P1)",
+            "caller-key 鉴权 / localKey / LAN 策略与 moka 缓存已测；命名 API key 签发未移植",
         ),
         "agent" => entry("magpie-agent", "P4", "TODO(P4)", "Agent 运行时与接线核心"),
         "agentenv" => entry("magpie-agent", "P4", "TODO(P4)", "Agent 环境变量发现"),
@@ -64,8 +64,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "appdir" => entry(
             "magpie-core",
             "P1",
-            "TODO(P1)",
-            "Magpie 数据目录解析（~/.config/magpie 兼容）",
+            "PARTIAL(P1)",
+            "配置目录解析 + MAGPIE_CONFIG_DIR 隔离已测；portable/平台分支未全量移植",
         ),
         "applog" => entry(
             "magpie-core",
@@ -95,8 +95,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "budget" => entry(
             "magpie-gateway",
             "P1",
-            "TODO(P1)",
-            "网关 key 额度上限与窗口统计",
+            "PARTIAL(P1)",
+            "ledger 预扣/释放 QuotaGuard 已测；窗口统计与 key 上限部分实现",
         ),
         "capre" => entry("magpie-core", "P1", "TODO(P1)", "有界长度正则编译辅助"),
         "catalog" => entry("magpie-core", "P1", "TODO(P1)", "供应商/模型目录"),
@@ -117,7 +117,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "claudemem" => entry("magpie-agent", "P4", "TODO(P4)", "claude-mem 记忆读取"),
         "claudeseal" => entry("magpie-gateway", "P1", "TODO(P1)", "Claude 签名思考块透传"),
         "claudetui" => entry("magpie-tui", "P4", "TODO(P4)", "Claude 终端 UI 集成"),
-        "cli" => entry("magpie-app", "P1", "TODO(P1)", "CLI 子命令与 serve 入口"),
+        "cli" => entry(
+            "magpie-app",
+            "P1",
+            "PARTIAL(P1)",
+            "serve/status/models/config validate|diff/caller-key list 已测；其余子命令待 P4",
+        ),
         "clientapp" => entry(
             "magpie-agent",
             "P4",
@@ -155,7 +160,7 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "egress" => entry("magpie-core", "P1", "TODO(P1)", "本机出口与代理探测"),
         "farend" => entry("magpie-core", "P1", "TODO(P1)", "Unix socket 对端进程识别"),
         "fasttools" => entry("magpie-gateway", "P1", "TODO(P1)", "网关内置快速工具"),
-        "filelock" => entry("magpie-storage", "P1", "TODO(P1)", "跨进程文件锁"),
+        "filelock" => entry("magpie-storage", "P1", "DONE(P1)", "跨进程文件锁"),
         "filememo" => entry(
             "magpie-storage",
             "P1",
@@ -172,8 +177,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "gateway" => entry(
             "magpie-gateway",
             "P1",
-            "TODO(P1)",
-            "本地网关主体：多协议、SSE、账号池、故障转移",
+            "PARTIAL(P1)",
+            "多协议/SSE/账号池/熔断/账本已测并通过 Go 差分；models 命名与插件钩子为 Noop",
         ),
         "gatewaymode" => entry("magpie-gateway", "P1", "TODO(P1)", "局域网网关模式判定"),
         "ghtoken" => entry(
@@ -304,8 +309,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "provider" => entry(
             "magpie-gateway",
             "P1",
-            "TODO(P1)",
-            "供应商适配器与模型协议实现",
+            "PARTIAL(P1)",
+            "providers.json 173+54 字段 schema、模型匹配与账号池已测；部分厂商适配器未移植",
         ),
         "qoder" => entry(
             "magpie-plugin-bun",
@@ -316,13 +321,18 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "ramuse" => entry("magpie-app", "P3", "TODO(P3)", "进程内存占用测量"),
         "redact" => entry("magpie-agent", "P4", "TODO(P4)", "请求/响应隐私脱敏"),
         "rosetta" => entry("magpie-core", "P1", "TODO(P1)", "Rosetta 运行判定"),
-        "routes" => entry("magpie-gateway", "P1", "TODO(P1)", "网关路由表与模型映射"),
+        "routes" => entry(
+            "magpie-gateway",
+            "P1",
+            "PARTIAL(P1)",
+            "模型→provider 前缀/通配匹配与故障转移已测；完整路由表部分实现",
+        ),
         "sessions" => entry("magpie-agent", "P4", "TODO(P4)", "Agent 会话读取与管理"),
         "settings" => entry(
             "magpie-core",
             "P1",
-            "P0",
-            "Phase 0: v0.1.5447 schema 字段 diff；完整配置兼容 Phase 1",
+            "PARTIAL(P1)",
+            "346-tag Settings + extra 无损往返与 0600 原子写已测；热重载/事件未移植",
         ),
         "settingsapi" => entry(
             "magpie-web",
@@ -350,8 +360,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "sqlitedb" => entry(
             "magpie-storage",
             "P1",
-            "TODO(P1)",
-            "SQLite 封装（rusqlite WAL 替代 modernc.org/sqlite）",
+            "DONE(P1)",
+            "rusqlite WAL + busy_timeout + 同步模式封装已测（替代 modernc.org/sqlite）",
         ),
         "stall" => entry("magpie-core", "P1", "TODO(P1)", "下载停滞检测"),
         "stats" => entry("magpie-gateway", "P1", "TODO(P1)", "网关统计聚合"),
@@ -381,7 +391,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "update" => entry("magpie-app", "P4", "TODO(P4)", "自更新与增量更新"),
         "upstream" => entry("magpie-gateway", "P1", "TODO(P1)", "供应商状态页探测"),
         "urlmemo" => entry("magpie-core", "P1", "TODO(P1)", "URL 解析缓存"),
-        "usage" => entry("magpie-gateway", "P1", "TODO(P1)", "用量记录与计费统计"),
+        "usage" => entry(
+            "magpie-gateway",
+            "P1",
+            "PARTIAL(P1)",
+            "TokenUsage 解析、SSE usage 统计与 SQLite 账本已测；完整计费/统计聚合待补",
+        ),
         "usageapi" => entry("magpie-web", "P4", "TODO(P4)", "Usage 页面 API"),
         "videoread" => entry("magpie-core", "P4", "TODO(P4)", "视频内容读取"),
         "webview2env" => entry(
@@ -492,21 +507,41 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
         top_dirs.len()
     );
     let _ = writeln!(out, "| 未映射顶层包 | {} |", unmapped.len());
-    let p0_top = top_dirs
-        .iter()
-        .filter(|top| mapping(top).is_some_and(|plan| plan.status == "P0"))
-        .count();
+    let count_status = |status: &str| {
+        top_dirs
+            .iter()
+            .filter(|top| mapping(top).is_some_and(|plan| plan.status == status))
+            .count()
+    };
+    let p0_top = count_status("P0");
+    let done_p1 = count_status("DONE(P1)");
+    let partial_p1 = count_status("PARTIAL(P1)");
+    let todo_p1 = count_status("TODO(P1)");
+    let later = top_dirs.len() - p0_top - done_p1 - partial_p1 - todo_p1;
     let _ = writeln!(out, "| 状态 `P0`（Phase 0 基线已采集） | {p0_top} |");
     let _ = writeln!(
         out,
-        "| 状态 `TODO`（待后续 Phase 实现） | {} |\n",
-        top_dirs.len() - p0_top
+        "| 状态 `DONE(P1)`（Phase 1 已实现且有测试覆盖） | {done_p1} |"
     );
+    let _ = writeln!(
+        out,
+        "| 状态 `PARTIAL(P1)`（Phase 1 部分实现，缺口见备注） | {partial_p1} |"
+    );
+    let _ = writeln!(out, "| 状态 `TODO(P1)`（Phase 1 待实现） | {todo_p1} |");
+    let _ = writeln!(out, "| 状态 `TODO(P2–P4)`（后续阶段待实现） | {later} |\n");
 
     let _ = writeln!(out, "### 状态图例\n");
     let _ = writeln!(
         out,
         "- `P0`：Phase 0 已采集基线事实或交付基础模块（详见备注），完整功能仍待对应 Phase。"
+    );
+    let _ = writeln!(
+        out,
+        "- `DONE(P1)`：Phase 1 已按 1:1 实现并有单元/集成测试覆盖。"
+    );
+    let _ = writeln!(
+        out,
+        "- `PARTIAL(P1)`：Phase 1 核心已实现并有测试覆盖，缺口见备注。"
     );
     let _ = writeln!(
         out,

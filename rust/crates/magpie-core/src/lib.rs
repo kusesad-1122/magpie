@@ -1,16 +1,33 @@
 //! Shared domain primitives for MagpieRS.
 //!
-//! Phase 0 delivers the baseline verification tools used by the workspace
-//! CLI and CI gates: config-directory resolution, git repository inspection,
-//! Go package inventory and secret scanning. Gateway, provider, storage and
-//! plugin domain types land in their own crates in later phases.
+//! Phase 0 delivered the baseline verification tools (git state, Go package
+//! inventory, secret scanning). Phase 1 adds the lossless configuration
+//! schemas (`settings.json`, `providers.json`, `plugins.json`, `library.json`,
+//! `caller-keys.json`, `logins.json`, `gateway.json`) and gateway domain types.
 
 pub mod config;
+pub mod domain;
 pub mod git_state;
 pub mod go_inventory;
+pub mod library;
+pub mod logins;
+pub mod plugins;
+pub mod providers;
 pub mod secret_scan;
+pub mod settings;
 
-pub use config::{CONFIG_DIR_ENV, DEFAULT_GATEWAY_PORT, ISOLATED_TEST_PORT, config_dir};
+pub use config::{
+    CALLER_KEYS_FILE, CONFIG_DIR_ENV, CallerKey, ConfigError, DEFAULT_GATEWAY_PORT, GATEWAY_FILE,
+    GatewayFile, ISOLATED_TEST_PORT, LIBRARY_FILE, LOGINS_FILE, PLUGINS_FILE, PROVIDERS_FILE,
+    SETTINGS_FILE, config_dir, load_caller_keys, load_gateway_file, load_settings, mask_secret,
+    resolve_config_dir,
+};
+pub use domain::{GatewayError, ModelPricing, QuotaWindow, RouteStrategy};
 pub use git_state::{GitError, GitRemote, RepoState, verify_repo_state};
 pub use go_inventory::{GoPackage, list_go_packages};
+pub use library::{LibraryConfig, load_library};
+pub use logins::{SavedLogin, load_logins};
+pub use plugins::{PluginEntry, PluginsConfig, load_plugins};
+pub use providers::{Provider, ProvidersConfig, RoutingGroup, load_providers};
 pub use secret_scan::{SecretFinding, SecretRule, default_rules, scan_secrets};
+pub use settings::{SETTINGS_FIELD_TAGS, Settings, StorageError, save_settings};

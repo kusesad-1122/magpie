@@ -1,0 +1,485 @@
+{
+  "providers": [
+    {
+      "id": "synthetic",
+      "name": "synthetic",
+      "displayName": "synthetic",
+      "was": [
+        "a"
+      ],
+      "gave": [
+        {
+          "synthetic": true
+        }
+      ],
+      "icon": "synthetic",
+      "iconFrom": "synthetic",
+      "preset": "synthetic",
+      "key": "synthetic",
+      "accessKeyID": "synthetic",
+      "secretAccessKey": "synthetic",
+      "sessionToken": "synthetic",
+      "keyAccessKeys": {
+        "k": {
+          "synthetic": true
+        }
+      },
+      "keyName": "synthetic",
+      "keys": [
+        {
+          "synthetic": true
+        }
+      ],
+      "keyProtocol": {
+        "synthetic": true
+      },
+      "keyWeight": 1,
+      "keyWeightTenths": 1,
+      "keyPlan": "synthetic",
+      "chat": "synthetic",
+      "responses": "synthetic",
+      "decisions": "synthetic",
+      "anthropic": "synthetic",
+      "gemini": "synthetic",
+      "geminiFilled": true,
+      "decide": "synthetic",
+      "baseAPI": "synthetic",
+      "fallback": [
+        "a"
+      ],
+      "routing": "synthetic",
+      "sink": true,
+      "useFirst": true,
+      "noStandIn": true,
+      "affinity": "synthetic",
+      "keepLogin": true,
+      "keepLoginAs": "synthetic",
+      "switchOnly": true,
+      "isolated": true,
+      "restartApp": true,
+      "autoSwitch": true,
+      "autoSwitchSet": true,
+      "piAutoSwitch": true,
+      "piPool": [
+        "a"
+      ],
+      "codexContinue": "synthetic",
+      "keepSelf": true,
+      "thisDevice": true,
+      "syncLocal": true,
+      "maxConcurrency": 1,
+      "maxAccounts": 1,
+      "accountConcurrency": {
+        "k": 1
+      },
+      "accountWeights": {
+        "k": 1
+      },
+      "accountWeightTenths": {
+        "k": 1
+      },
+      "queueLimit": 1,
+      "queueWait": 1,
+      "noQueue": true,
+      "maxRPM": 1,
+      "maxSessions": 1,
+      "maxImages": {
+        "k": 1
+      },
+      "imageSide": 1,
+      "quotaRest": 1,
+      "quotaResetAt": "synthetic",
+      "restCap": 1,
+      "limitRestOff": true,
+      "rateRestOff": true,
+      "limitRestCap": 1,
+      "retryInPlaceOff": true,
+      "retryCount": 1,
+      "retryCodes": "synthetic",
+      "passCodes": "synthetic",
+      "priceRate": 0.5,
+      "countFree": true,
+      "billing": "synthetic",
+      "rateWindows": [
+        {
+          "synthetic": true
+        }
+      ],
+      "headers": {
+        "k": "v"
+      },
+      "extraBody": {
+        "synthetic": true
+      },
+      "replyHeaders": [
+        "a"
+      ],
+      "passHeaders": [
+        "a"
+      ],
+      "searches": true,
+      "codexAsSent": true,
+      "imageFilesOff": true,
+      "nativeFetch": true,
+      "flex": true,
+      "upstreamProviders": true,
+      "promptAsWritten": true,
+      "additionalTools": true,
+      "additionalToolsOff": true,
+      "passErrors": true,
+      "streamOff": true,
+      "streamOnly": true,
+      "patience": 1,
+      "firstToken": 1,
+      "socket": "synthetic",
+      "nativeCompaction": true,
+      "magpieUserAgent": true,
+      "pinUpstream": true,
+      "authHeader": "synthetic",
+      "unredacted": true,
+      "replayReasoning": true,
+      "insecureTLS": true,
+      "http1": true,
+      "clientCert": "synthetic",
+      "clientKey": "synthetic",
+      "serverCA": "synthetic",
+      "serverPin": "synthetic",
+      "resolve": {
+        "k": [
+          "a"
+        ]
+      },
+      "addresses": [
+        "a"
+      ],
+      "proxy": "synthetic",
+      "accountProxies": {
+        "k": "v"
+      },
+      "accountModels": {
+        "k": [
+          "a"
+        ]
+      },
+      "accountModelsAll": {
+        "k": true
+      },
+      "accountModelsSeen": {
+        "k": [
+          "a"
+        ]
+      },
+      "accountAdded": {
+        "k": [
+          "a"
+        ]
+      },
+      "accountCaps": {
+        "k": 1
+      },
+      "accountCapsPermille": {
+        "k": 1
+      },
+      "accountWindowCaps": {
+        "k": {
+          "k": 1
+        }
+      },
+      "accountWindowCapsPermille": {
+        "k": {
+          "k": 1
+        }
+      },
+      "accountWindowAmounts": {
+        "k": {
+          "synthetic": true
+        }
+      },
+      "accountWindowPaces": {
+        "k": {
+          "k": true
+        }
+      },
+      "capStop": true,
+      "capCareful": true,
+      "accountNames": {
+        "k": "v"
+      },
+      "keySpendCaps": {
+        "k": {
+          "synthetic": true
+        }
+      },
+      "budgets": [
+        {
+          "synthetic": true
+        }
+      ],
+      "keyOwnBalances": {
+        "k": {
+          "synthetic": true
+        }
+      },
+      "keyPriceRates": {
+        "k": 0.5
+      },
+      "topUpRate": 0.5,
+      "rateReadHours": 1,
+      "keyRateFactors": {
+        "k": 0.5
+      },
+      "endpointPriceRates": {
+        "k": 0.5
+      },
+      "agentAccounts": {
+        "k": "v"
+      },
+      "onlyAgents": [
+        "a"
+      ],
+      "balanceURL": "synthetic",
+      "balancePath": "synthetic",
+      "balanceMethod": "synthetic",
+      "balanceEvery": 1,
+      "quotaGroups": [
+        {
+          "synthetic": true
+        }
+      ],
+      "noBalanceProbe": true,
+      "balanceToken": "synthetic",
+      "keyBalanceAuth": {
+        "k": {
+          "synthetic": true
+        }
+      },
+      "zhipuTeam": {
+        "synthetic": true
+      },
+      "vertex": {
+        "synthetic": true
+      },
+      "modelsURL": "synthetic",
+      "mediaURL": "synthetic",
+      "mediaAPI": "synthetic",
+      "listOff": true,
+      "models": [
+        "a"
+      ],
+      "match": [
+        "a"
+      ],
+      "noModels": true,
+      "bestInFamily": true,
+      "freeOnly": true,
+      "pickedFrom": [
+        "a"
+      ],
+      "delisted": [
+        "a"
+      ],
+      "delistedAt": "2026-01-01T00:00:00Z",
+      "byHand": [
+        "a"
+      ],
+      "refreshEvery": "synthetic",
+      "autoInclude": [
+        "a"
+      ],
+      "unlisted": true,
+      "hiddenDrawers": [
+        "a"
+      ],
+      "hiddenVideomakers": [
+        "a"
+      ],
+      "hiddenApiModels": [
+        "a"
+      ],
+      "decisionIds": [
+        "a"
+      ],
+      "off": true,
+      "offUntil": "synthetic",
+      "contexts": {
+        "k": 1
+      },
+      "family": "synthetic",
+      "catalog": "synthetic",
+      "website": "synthetic",
+      "keysUrl": "synthetic",
+      "iconUrl": "synthetic",
+      "hidden": true,
+      "quiet": true,
+      "tucked": true,
+      "forgot": true,
+      "edited": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "groups": [
+    {
+      "id": "synthetic",
+      "name": "synthetic",
+      "note": "synthetic",
+      "members": [
+        "a"
+      ],
+      "former": [
+        "a"
+      ],
+      "listedAs": "synthetic",
+      "match": [
+        "a"
+      ],
+      "matched": [
+        "a"
+      ],
+      "placed": [
+        "a"
+      ],
+      "routing": "synthetic",
+      "affinity": "synthetic",
+      "noReroute": true,
+      "routedAt": "2026-01-01T00:00:00Z",
+      "behindAt": {
+        "k": {
+          "synthetic": true
+        }
+      },
+      "sink": true,
+      "noSink": true,
+      "firstToken": 1,
+      "patience": 1,
+      "waitFull": true,
+      "off": [
+        "a"
+      ],
+      "pick": "synthetic",
+      "first": "synthetic",
+      "review": "synthetic",
+      "rules": [
+        {
+          "synthetic": true
+        }
+      ],
+      "classifier": "synthetic",
+      "classifierMore": [
+        "a"
+      ],
+      "intentSure": 0.5,
+      "classifyPrompt": "synthetic",
+      "classifyImage": true,
+      "effort": "synthetic",
+      "context": 1,
+      "compact": 1,
+      "output": 1,
+      "levels": [
+        "a"
+      ],
+      "fast": [
+        "a"
+      ],
+      "ultra": [
+        "a"
+      ],
+      "speed": "synthetic",
+      "standard": [
+        "a"
+      ],
+      "weights": {
+        "k": 1
+      },
+      "weightTenths": {
+        "k": 1
+      },
+      "caps": {
+        "k": 1
+      },
+      "effortMaps": {
+        "k": {
+          "k": "v"
+        }
+      },
+      "groupEfforts": {
+        "k": "v"
+      },
+      "family": "synthetic",
+      "unlists": true,
+      "accounts": [
+        "a"
+      ],
+      "keys": [
+        "a"
+      ],
+      "redact": "synthetic",
+      "auto": true,
+      "hidden": true,
+      "seen": [
+        "a"
+      ],
+      "template": "synthetic",
+      "disabled": true,
+      "pinned": true
+    }
+  ],
+  "searches": [
+    {
+      "vendor": "synthetic",
+      "key": "synthetic",
+      "keyList": [
+        {
+          "synthetic": true
+        }
+      ],
+      "pick": "synthetic",
+      "depth": "synthetic",
+      "url": "synthetic",
+      "off": true,
+      "mix": true
+    }
+  ],
+  "searchesSet": true,
+  "searchesCarried": [
+    "a"
+  ],
+  "quietSearchesDropped": true,
+  "nativeFetchCarried": true,
+  "noAutoGroups": true,
+  "autoGroupSkip": [
+    "a"
+  ],
+  "autoGroupsOfOne": true,
+  "order": [
+    "a"
+  ],
+  "groupOrder": [
+    "a"
+  ],
+  "pluginLeft": [
+    {
+      "package": "synthetic",
+      "provider": {
+        "synthetic": true
+      }
+    }
+  ],
+  "deleted": [
+    {
+      "id": "synthetic",
+      "name": "synthetic",
+      "icon": "synthetic",
+      "at": "2026-01-01T00:00:00Z",
+      "was": [
+        "a"
+      ],
+      "gave": [
+        {
+          "synthetic": true
+        }
+      ],
+      "into": "synthetic",
+      "mergedAt": "2026-01-01T00:00:00Z",
+      "label": "synthetic"
+    }
+  ]
+}

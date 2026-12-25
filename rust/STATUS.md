@@ -1,6 +1,6 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 0（基线锚定、清单与 CI 骨架）**
+> 最后更新：2026-12-26 · 当前阶段：**Phase 1（配置兼容 + SQLite WAL 存储 + 网关核心 + CLI 差分验收）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
 ## Phase 0 交付清单
@@ -14,6 +14,31 @@
 - [x] `rust/packaging/macos/Info.plist.template`（Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`）与 `package_app.sh`（ad-hoc codesign + `.tar.gz` + `.dmg` + `SHA256SUMS`）
 - [x] `.github/workflows/rust-macos-x86_64.yml`：`macos-26-intel`（原生 x86_64；`macos-15-intel` / `macos-latest` 在该仓库排队无 runner，实测 `macos-26-intel` 即时调度；直接使用 runner 预装 Rust 1.100.1），秘密扫描 → fmt → clippy `-D warnings` → test → 文档一致性 → release 构建 → 打包 → Artifact 上传
 - [x] 推送 `feat/rust-rewrite` 并取得首个 CI 绿灯 Artifact（commit `809f5e74ce4dc6c1f4f6d34558d9958fc92566e4`，run `51824500011`，详见「CI 记录」）
+
+## Phase 1 交付清单（2026-12-26）
+
+- [x] `magpie-core`：`Settings` 346 个 JSON tag + `#[serde(flatten)] extra` 无损往返；`providers.json`（173 字段 Provider + 54 字段 Group + `groups`/`pluginLeft`/`searches`/`searchesSet`）、`plugins.json`、`library.json`、`logins.json`、`caller-keys.json`、`gateway.json` 完整结构；脱敏 fixtures 覆盖 v0.1.5447 46-key、全量 346-key、未知扩展字段；`MAGPIE_CONFIG_DIR` 隔离解析。
+- [x] `magpie-storage`：`rusqlite` bundled + WAL（`journal_mode=WAL` / `synchronous=NORMAL` / `busy_timeout=5000`）单测验证；`filelock` 并发冲突；`write_atomic_private` 0600 权限与 fsync+rename；SQLite 账本与幂等迁移。
+- [x] `magpie-gateway`：OpenAI（`/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/embeddings`）、Anthropic（`/v1/messages` 原生 + 与 OpenAI 双向转换流式/非流式）、Gemini（`:generateContent` / `:streamGenerateContent`）端点；SSE 零缓冲流式转发 + usage 结算；`Drop` 守卫释放预扣额度；优先级/权重账号池 + 指数退避熔断 + `retryCodes`/`retryCount`；caller-key/localKey/LAN 鉴权 + moka 热缓存；`GatewayHook`/`PluginRouter` trait（Phase 1 提供 Noop 透明实现）。
+- [x] `magpie-app`：新增 `serve`（`--host/--port/--config-dir/--log-level` + SIGINT/SIGTERM 优雅关闭 + `gateway.json` 公告）、`status`、`models`、`config validate`、`config diff`（凭据掩码）、`caller-key list`（secret 掩码）；Phase 1 命令只接受 `--config-dir` 或 `MAGPIE_CONFIG_DIR`，拒绝回落到真实 `~/.config/magpie/`。
+- [x] Go 原版 vs MagpieRS 隔离差分（`rust/PHASE1_DIFF_REPORT.md`）：端口 13424 vs 13425 + 本地 mock upstream 18424，11 项请求中 8 项完全一致、3 项记录差异。
+- [x] `rust/PARITY_MATRIX.md` 更新：`DONE(P1)` 2 / `PARTIAL(P1)` 9 / `TODO(P1)` 51 / `TODO(P2–P4)` 78 / `P0` 3（生成器已支持 Phase 1 状态统计）。
+
+### Phase 1 测试与实测数据（2026-12-26）
+
+| 检查 | 退出码 | 结果 |
+|---|---:|---|
+| `cargo test --workspace --locked` | 0 | 25 个测试套件 ok，**109 passed / 0 failed** |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 error / 0 warning |
+| `cargo fmt --all --check` | 0 | 通过 |
+| `cargo tree -e features -p magpie-gui \| grep -ci wgpu` | 0 | 0（无活跃 wgpu） |
+| `magpie-rs secret-scan --root . --path rust --path .github/workflows/rust-macos-x86_64.yml --path .gitignore` | 0 | scanned 72 files，0 findings |
+| release `magpie-rs serve` 空闲 | — | RSS 6,444 KB（6.29 MiB）/ top MEM 2188K / footprint 2188 KB |
+| release `magpie-rs serve` 20,000-chunk SSE（3.56 MB） | — | 峰值 RSS 8,024 KB（7.84 MiB）/ top MEM 3764K / footprint 3764 KB |
+| 主二进制体积 | — | 8,280,080 字节（7.90 MiB ≤ 30 MiB） |
+| Go 原版空闲对照 | — | RSS 113,940 KB（111.3 MiB）/ footprint 56 MB |
+
+已知缺口（详见 `rust/PHASE1_DIFF_REPORT.md` §3、§7）：`/v1/models` 命名格式与 Go 不同（裸 id vs `provider/model` + `auto/*`）；Gemini 上游协议选择与 base 后缀归一化；Anthropic 上游仅发 `x-api-key`；Responses usage 缺 `cache_write_tokens`；插件钩子为 Noop，Phase 2 接入真实 bun/js 插件。
 
 ## 本地验证记录（2026-12-26）
 
@@ -34,11 +59,11 @@
 
 | Crate | 目标阶段 | 当前状态 | Phase 0 交付 |
 |---|---|---|---|
-| `magpie-core` | P0 / P1 | 基线模块已交付 | `verify_repo_state`、`scan_secrets`、`list_go_packages`、`config_dir` |
-| `magpie-storage` | P0 / P1 | 基线模块已交付 | `write_atomic`、`write_safe_gitignore` |
+| `magpie-core` | P0 / P1 | Phase 1 配置兼容已交付（PARTIAL） | 346-tag `Settings` + `extra` 无损往返、providers/plugins/library/logins/caller-keys/gateway schema、`MAGPIE_CONFIG_DIR`、`verify_repo_state`/`scan_secrets`/`list_go_packages` |
+| `magpie-storage` | P0 / P1 | Phase 1 已交付 | `filelock`、`rusqlite` WAL 账本与迁移、`write_atomic_private`（0600）、`write_safe_gitignore` |
 | `magpie-gui` | P0 / P3 | 设计 token + iced 依赖已接入 | `extract_design_tokens`、`render_markdown`、iced 0.14（`tiny-skia`，无 `wgpu`） |
-| `magpie-app` | P0 / P1 | CLI 基线已交付 | `version` / `verify-repo` / `gitignore` / `secret-scan` / `inventory` / `design-tokens` / `parity-matrix` |
-| `magpie-gateway` | P1 | 骨架 | `WireProtocol` 枚举 |
+| `magpie-app` | P0 / P1 | Phase 1 CLI 已交付 | Phase 0 子命令 + `serve`（优雅关闭）/ `status` / `models` / `config validate` / `config diff` / `caller-key list`；6 个单测 |
+| `magpie-gateway` | P1 | Phase 1 核心数据面已交付（PARTIAL） | 多协议端点 + 跨协议转换 + SSE 零缓冲 + 账号池/熔断/重试 + Drop 守卫 + caller-key 鉴权 + moka 缓存 + 账本；40 单测 + 12 集成测试；hooks 为 Noop |
 | `magpie-plugin-protocol` | P2 | 骨架 | `RpcRequest` / `RpcOutcome` / `abort` / `credit` / `head` / `chunk` 类型 |
 | `magpie-plugin-bun` | P2 | 骨架 + 脚本内嵌 | BASE `host.js` / `opens.js` / `pi.js` 编译期内嵌；空闲/回收阈值常量 |
 | `magpie-plugin-js` | P2 | 骨架 | `JsEngine::{QuickJs, BunFallback}` |
@@ -75,9 +100,8 @@
 
 > 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
 
-## 下一步（等待确认后进入 Phase 1）
+## 下一步（等待主脑确认后进入 Phase 2）
 
-1. `magpie-core`：完整 `Settings` schema（覆盖 346 个字段与 v0.1.5447 兼容）、脱敏 fixtures、黄金测试先行。
-2. `magpie-storage`：`rusqlite` WAL、文件锁、原子配置写入。
-3. `magpie-gateway`：axum 网关、OpenAI/Anthropic/Gemini/Responses 协议转换、SSE 零缓冲转发、账号池/额度/故障转移/熔断/计费/caller keys。
-4. `magpie-app`：`serve` 子命令；隔离目录 + 端口 `13424`（Go 原版）vs `13425`（MagpieRS）差分验证。
+1. `magpie-plugin-protocol` / `magpie-plugin-bun` / `magpie-plugin-js`：JSON-Lines RPC 1:1 复刻（credit 背压、abort、log/toast/auth、多账号槽位）、Bun 宿主托管（懒加载、安全回收、daemon/timer/watcher 托管）、rquickjs 优先 + Bun 自动回落。
+2. 将 Phase 2 插件实现接入 `GatewayHook` / `PluginRouter`，替换 Noop 实现；补齐 `plugin-providers.json` 动态 provider。
+3. 补齐 Phase 1 差分记录的四项差异：`/v1/models` 命名格式、Gemini base 归一化、Anthropic 双鉴权头、Responses usage 字段完整度。

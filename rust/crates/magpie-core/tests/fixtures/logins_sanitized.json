@@ -1,0 +1,35 @@
+[
+  {
+    "id": "synthetic",
+    "order": 1,
+    "agent": "synthetic",
+    "user": "synthetic",
+    "plan": "synthetic",
+    "authPlan": "synthetic",
+    "accessSku": "synthetic",
+    "seen": "2026-01-01T00:00:00Z",
+    "on": true,
+    "auth": {
+      "synthetic": true
+    },
+    "profile": {
+      "synthetic": true
+    },
+    "home": "synthetic",
+    "first": true,
+    "project": "synthetic",
+    "renewed": "2026-01-01T00:00:00Z",
+    "lapsed": "synthetic",
+    "accessOnly": true,
+    "pi": true,
+    "refused": "synthetic",
+    "dirMark": "synthetic",
+    "retryAt": "2026-01-01T00:00:00Z",
+    "retries": 1,
+    "hidden": "synthetic",
+    "paused": true,
+    "offUntil": "synthetic",
+    "held": true,
+    "heldAs": "synthetic"
+  }
+]
