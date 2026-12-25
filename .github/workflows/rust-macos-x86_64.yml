@@ -20,10 +20,9 @@ env:
 
 jobs:
   gate-and-package:
-    name: gate + package (macos-latest -> x86_64-apple-darwin)
-    # macos-15-intel queued without a runner for 12+ minutes, so this job uses
-    # the approved fallback: macos-latest + cross-compile to x86_64-apple-darwin.
-    runs-on: macos-latest
+    name: gate + package (macos-26-intel x86_64)
+    # macos-26-intel is GitHub's standard x86_64 macOS 26 runner label.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - name: Checkout
