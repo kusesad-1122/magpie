@@ -19,6 +19,14 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  probe:
+    name: probe (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe
+        run: echo "probe ok"
+
   gate-and-package:
     name: gate + package (macos-latest -> x86_64-apple-darwin)
     # macos-15-intel queued without a runner for 12+ minutes, so this job uses
