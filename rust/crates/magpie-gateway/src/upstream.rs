@@ -25,7 +25,9 @@ pub fn auth_headers(protocol: WireProtocol, key: &str) -> Vec<(String, String)> 
                 headers.push(("authorization".to_string(), format!("Bearer {key}")));
             }
             WireProtocol::AnthropicMessages => {
+                // Go sends both headers to Anthropic-compatible upstreams.
                 headers.push(("x-api-key".to_string(), key.to_string()));
+                headers.push(("authorization".to_string(), format!("Bearer {key}")));
             }
             WireProtocol::GeminiGenerateContent => {
                 headers.push(("x-goog-api-key".to_string(), key.to_string()));
@@ -57,12 +59,18 @@ pub fn upstream_url(
             format!("{root}/v1/messages")
         }
         WireProtocol::GeminiGenerateContent => {
+            // Go always targets /v1beta/models/...; normalize bases that omit it.
+            let root = if base.ends_with("/v1beta") {
+                base.to_string()
+            } else {
+                format!("{base}/v1beta")
+            };
             let action = if stream {
                 "streamGenerateContent?alt=sse"
             } else {
                 "generateContent"
             };
-            format!("{base}/models/{model}:{action}")
+            format!("{root}/models/{model}:{action}")
         }
     };
     Ok(url)
@@ -175,6 +183,12 @@ mod tests {
             upstream_url(&gemini, ClientEndpoint::GeminiStream, "gemini-x", true).expect("url"),
             "http://127.0.0.1:1/v1beta/models/gemini-x:streamGenerateContent?alt=sse"
         );
+        // A base without /v1beta is normalized to the Gemini v1beta path.
+        let bare = account(WireProtocol::GeminiGenerateContent, "http://127.0.0.1:1");
+        assert_eq!(
+            upstream_url(&bare, ClientEndpoint::Gemini, "gemini-x", false).expect("url"),
+            "http://127.0.0.1:1/v1beta/models/gemini-x:generateContent"
+        );
     }
 
     #[test]
@@ -191,6 +205,11 @@ mod tests {
                 .any(|(n, v)| n == "x-api-key" && v == "secret")
         );
         assert!(anthropic.iter().any(|(n, _)| n == "anthropic-version"));
+        assert!(
+            anthropic
+                .iter()
+                .any(|(n, v)| n == "authorization" && v == "Bearer secret")
+        );
         let gemini = auth_headers(WireProtocol::GeminiGenerateContent, "secret");
         assert!(
             gemini

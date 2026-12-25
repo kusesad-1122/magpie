@@ -89,7 +89,7 @@
 | `internal/filememo` | 顶层 | `github.com/yetone/magpie/internal/filememo` | 4/10 | `magpie-storage` | P1 | TODO(P1) | 按文件 mtime 缓存的解析结果 |
 | `internal/fonts` | 顶层 | `github.com/yetone/magpie/internal/fonts` | 5/4 | `magpie-gui` | P3 | TODO(P3) | 已安装字体列表（仅名称与 CSS traits） |
 | `internal/fx` | 顶层 | `github.com/yetone/magpie/internal/fx` | 1/2 | `magpie-core` | P1 | TODO(P1) | 美元/人民币汇率 |
-| `internal/gateway` | 顶层 | `github.com/yetone/magpie/internal/gateway` | 656/2281 | `magpie-gateway` | P1 | PARTIAL(P1) | 多协议/SSE/账号池/熔断/账本已测并通过 Go 差分；models 命名与插件钩子为 Noop |
+| `internal/gateway` | 顶层 | `github.com/yetone/magpie/internal/gateway` | 656/2281 | `magpie-gateway` | P1 | PARTIAL(P1) | 多协议/SSE/账号池/熔断/账本/moka 缓存已测并通过 Go 11/11 差分；插件钩子为 Noop |
 | `internal/gatewaymode` | 顶层 | `github.com/yetone/magpie/internal/gatewaymode` | 1/2 | `magpie-gateway` | P1 | TODO(P1) | 局域网网关模式判定 |
 | `internal/ghtoken` | 顶层 | `github.com/yetone/magpie/internal/ghtoken` | 1/2 | `magpie-sync` | P4 | TODO(P4) | GitHub REST API token 注入 |
 | `internal/gitaddr` | 顶层 | `github.com/yetone/magpie/internal/gitaddr` | 1/2 | `magpie-core` | P1 | TODO(P1) | Git 地址 user 段解析 |

@@ -178,7 +178,7 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "magpie-gateway",
             "P1",
             "PARTIAL(P1)",
-            "多协议/SSE/账号池/熔断/账本已测并通过 Go 差分；models 命名与插件钩子为 Noop",
+            "多协议/SSE/账号池/熔断/账本/moka 缓存已测并通过 Go 11/11 差分；插件钩子为 Noop",
         ),
         "gatewaymode" => entry("magpie-gateway", "P1", "TODO(P1)", "局域网网关模式判定"),
         "ghtoken" => entry(

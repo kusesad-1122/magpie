@@ -683,8 +683,8 @@ async fn embeddings_passthrough_and_models_listing() {
         .iter()
         .filter_map(|entry| entry["id"].as_str())
         .collect();
-    assert!(ids.contains(&"embed-test"));
-    assert!(ids.contains(&"gpt-test"));
+    assert!(ids.contains(&"oai/embed-test"));
+    assert!(ids.contains(&"oai/gpt-test"));
 
     let health: Value = client
         .get(format!("{gateway_url}/health"))

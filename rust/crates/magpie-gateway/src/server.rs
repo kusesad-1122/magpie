@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -15,6 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use futures::StreamExt;
+use moka::sync::Cache;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -100,7 +101,14 @@ impl ClientEndpoint {
                 WireProtocol::AnthropicMessages,
                 WireProtocol::GeminiGenerateContent,
             ],
-            Self::Gemini | Self::GeminiStream => vec![
+            // Go routes non-stream generateContent through OpenAI chat when the
+            // provider has a chat base, while streaming uses native Gemini.
+            Self::Gemini => vec![
+                WireProtocol::OpenAiChat,
+                WireProtocol::GeminiGenerateContent,
+                WireProtocol::AnthropicMessages,
+            ],
+            Self::GeminiStream => vec![
                 WireProtocol::GeminiGenerateContent,
                 WireProtocol::OpenAiChat,
                 WireProtocol::AnthropicMessages,
@@ -161,6 +169,12 @@ pub struct GatewayState {
     pub started_at: Instant,
     /// Config directory this state was loaded from, if any.
     pub config_dir: Option<std::path::PathBuf>,
+    /// moka cache: `provider_id:model` → effective price-rate multiplier.
+    pub pricing_cache: Cache<String, f64>,
+    /// moka cache: `endpoint:model` → ordered active routing candidates.
+    pub active_cache: Cache<String, Vec<Candidate>>,
+    /// Last observed config-file fingerprint used to invalidate hot caches.
+    config_stamp: Mutex<Option<u64>>,
 }
 
 impl GatewayState {
@@ -187,6 +201,14 @@ impl GatewayState {
         let retry_codes = parse_retry_codes(settings.retry_codes.as_deref());
         let retry_count = settings.retry_count.map(|value| value.max(0) as usize);
         let authorizer = Authorizer::new(AuthPolicy::from_settings(&settings, caller_keys));
+        let pricing_cache = Cache::builder()
+            .max_capacity(4096)
+            .time_to_live(Duration::from_secs(300))
+            .build();
+        let active_cache = Cache::builder()
+            .max_capacity(1024)
+            .time_to_live(Duration::from_secs(60))
+            .build();
         Self {
             settings,
             providers,
@@ -201,6 +223,9 @@ impl GatewayState {
             retry_count,
             started_at: Instant::now(),
             config_dir: None,
+            pricing_cache,
+            active_cache,
+            config_stamp: Mutex::new(None),
         }
     }
 
@@ -216,7 +241,77 @@ impl GatewayState {
         let mut state =
             Self::from_parts(settings, providers, caller_keys, BreakerConfig::default());
         state.config_dir = Some(dir.to_path_buf());
+        let stamp = state.config_fingerprint();
+        *state
+            .config_stamp
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = stamp;
         Ok(state)
+    }
+
+    /// Fingerprint of the config files backing this state (length + mtime).
+    fn config_fingerprint(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+
+        let dir = self.config_dir.as_ref()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for file in [SETTINGS_FILE, PROVIDERS_FILE, CALLER_KEYS_FILE] {
+            file.hash(&mut hasher);
+            match std::fs::metadata(dir.join(file)) {
+                Ok(meta) => {
+                    1u8.hash(&mut hasher);
+                    meta.len().hash(&mut hasher);
+                    if let Ok(modified) = meta.modified()
+                        && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
+                    {
+                        duration.as_nanos().hash(&mut hasher);
+                    }
+                }
+                Err(_) => 0u8.hash(&mut hasher),
+            }
+        }
+        Some(hasher.finish())
+    }
+
+    /// Drop every hot-path moka cache: auth decisions, pricing and active channels.
+    pub fn invalidate_caches(&self) {
+        self.authorizer.invalidate();
+        self.pricing_cache.invalidate_all();
+        self.active_cache.invalidate_all();
+    }
+
+    /// Invalidate hot-path caches when any config file changed on disk.
+    pub fn refresh_caches_if_config_changed(&self) {
+        let Some(stamp) = self.config_fingerprint() else {
+            return;
+        };
+        let mut observed = self
+            .config_stamp
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(previous) = *observed
+            && previous != stamp
+        {
+            self.invalidate_caches();
+        }
+        *observed = Some(stamp);
+    }
+
+    /// Effective price-rate multiplier for a provider/model pair (moka cached).
+    pub fn price_rate_for(&self, provider_id: &str, model: &str) -> f64 {
+        let key = format!("{provider_id}:{model}");
+        if let Some(rate) = self.pricing_cache.get(&key) {
+            return rate;
+        }
+        let rate = self
+            .providers
+            .active_providers()
+            .find(|provider| provider.id.as_deref() == Some(provider_id))
+            .and_then(|provider| provider.price_rate)
+            .filter(|rate| rate.is_finite() && *rate > 0.0)
+            .unwrap_or(1.0);
+        self.pricing_cache.insert(key, rate);
+        rate
     }
 
     /// Install a custom plugin hook.
@@ -240,15 +335,42 @@ impl GatewayState {
     }
 
     /// OpenAI-style model list built from active providers.
+    ///
+    /// Mirrors Go's `/v1/models`: models offered by more than one provider get
+    /// an `auto/<model>` alias first, then each provider lists
+    /// `<provider>/<model>` rows in provider order.
     pub fn models(&self) -> Vec<Value> {
+        let providers: Vec<_> = self.providers.active_providers().collect();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for provider in &providers {
+            for model in provider.model_ids() {
+                *counts.entry(model).or_default() += 1;
+            }
+        }
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for provider in self.providers.active_providers() {
+        for provider in &providers {
+            for model in provider.model_ids() {
+                if counts.get(&model).copied().unwrap_or(0) > 1 {
+                    let id = format!("auto/{model}");
+                    if seen.insert(id.clone()) {
+                        out.push(json!({
+                            "id": id,
+                            "object": "model",
+                            "created": 0,
+                            "owned_by": "auto"
+                        }));
+                    }
+                }
+            }
+        }
+        for provider in &providers {
             let provider_id = provider.id.clone().unwrap_or_default();
             for model in provider.model_ids() {
-                if seen.insert(model.clone()) {
+                let id = format!("{provider_id}/{model}");
+                if seen.insert(id.clone()) {
                     out.push(json!({
-                        "id": model,
+                        "id": id,
                         "object": "model",
                         "created": 0,
                         "owned_by": provider_id
@@ -259,8 +381,12 @@ impl GatewayState {
         out
     }
 
-    /// Ordered routing candidates for `endpoint` and `model`.
+    /// Ordered routing candidates for `endpoint` and `model` (moka cached).
     pub fn candidates_for(&self, endpoint: ClientEndpoint, model: &str) -> Vec<Candidate> {
+        let cache_key = format!("{endpoint:?}:{model}");
+        if let Some(cached) = self.active_cache.get(&cache_key) {
+            return cached;
+        }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for protocol in endpoint.protocol_order() {
@@ -273,6 +399,7 @@ impl GatewayState {
                 }
             }
         }
+        self.active_cache.insert(cache_key, out.clone());
         out
     }
 }
@@ -595,6 +722,7 @@ fn authorize(
     uri: &Uri,
     peer: SocketAddr,
 ) -> Result<AuthContext, GatewayError> {
+    state.refresh_caches_if_config_changed();
     let secret = extract_secret(
         headers
             .get("authorization")
@@ -956,6 +1084,10 @@ async fn proxy_inner(
                             hook: state.hook.clone(),
                             hook_ctx,
                             status,
+                            price_rate: state.price_rate_for(
+                                &attempt.candidate.account.provider_id,
+                                &attempt.bare_model,
+                            ),
                             finished: false,
                         };
                         let body_stream =
@@ -1005,6 +1137,11 @@ async fn proxy_inner(
                         }
                     };
                     let total_tokens = usage.total();
+                    let price_rate = state.price_rate_for(
+                        &attempt.candidate.account.provider_id,
+                        &attempt.bare_model,
+                    );
+                    guard.record_cost(price_rate * (total_tokens as f64) / 1_000_000.0);
                     guard.record_usage(usage);
                     guard.settle();
                     let _ = state.hook.on_response(&hook_ctx, status).await;
@@ -1095,6 +1232,7 @@ struct StreamState {
     hook: Arc<dyn GatewayHook>,
     hook_ctx: HookContext,
     status: u16,
+    price_rate: f64,
     finished: bool,
 }
 
@@ -1173,6 +1311,7 @@ impl StreamState {
         if let Some(mut guard) = self.guard.take() {
             if success {
                 guard.record_usage(self.usage);
+                guard.record_cost(self.price_rate * (total_tokens as f64) / 1_000_000.0);
                 guard.settle();
             } else {
                 guard.release();
@@ -1226,6 +1365,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gemini_protocol_order_matches_go_routing() {
+        assert_eq!(
+            ClientEndpoint::Gemini.protocol_order(),
+            vec![
+                WireProtocol::OpenAiChat,
+                WireProtocol::GeminiGenerateContent,
+                WireProtocol::AnthropicMessages
+            ]
+        );
+        assert_eq!(
+            ClientEndpoint::GeminiStream.protocol_order(),
+            vec![
+                WireProtocol::GeminiGenerateContent,
+                WireProtocol::OpenAiChat,
+                WireProtocol::AnthropicMessages
+            ]
+        );
+    }
+
+    #[test]
     fn retry_codes_parse_lists_and_ranges() {
         assert_eq!(
             parse_retry_codes(Some("429, 500-502")),
@@ -1256,5 +1415,65 @@ mod tests {
         assert_eq!(bare_model("other/claude", &account, &ids), "claude");
         assert_eq!(bare_model("gpt-4o", &account, &ids), "gpt-4o");
         assert_eq!(bare_model("unknown/model", &account, &ids), "unknown/model");
+    }
+
+    #[test]
+    fn models_and_moka_caches_follow_config_and_invalidate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let providers_path = dir.path().join(PROVIDERS_FILE);
+        std::fs::write(dir.path().join(SETTINGS_FILE), "{}\n").expect("settings");
+        std::fs::write(dir.path().join(CALLER_KEYS_FILE), "[]\n").expect("keys");
+        let providers_json = json!({
+            "providers": [
+                {
+                    "id": "p1",
+                    "name": "p1",
+                    "chat": "http://127.0.0.1:1/v1",
+                    "models": ["shared", "only-p1"],
+                    "priceRate": 2.5
+                },
+                {
+                    "id": "p2",
+                    "name": "p2",
+                    "chat": "http://127.0.0.1:2/v1",
+                    "models": ["shared"]
+                }
+            ]
+        });
+        std::fs::write(&providers_path, providers_json.to_string()).expect("providers");
+
+        let state = GatewayState::from_config_dir(dir.path()).expect("state");
+        let ids: Vec<String> = state
+            .models()
+            .iter()
+            .filter_map(|row| row["id"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["auto/shared", "p1/shared", "p1/only-p1", "p2/shared"]
+        );
+
+        assert_eq!(state.price_rate_for("p1", "shared"), 2.5);
+        assert_eq!(state.price_rate_for("p2", "shared"), 1.0);
+        state.pricing_cache.insert("p1:shared".to_string(), 99.0);
+        assert_eq!(state.price_rate_for("p1", "shared"), 99.0);
+        let _ = state.candidates_for(ClientEndpoint::Chat, "shared");
+        assert!(state.active_cache.get("Chat:shared").is_some());
+
+        state.invalidate_caches();
+        assert!(state.active_cache.get("Chat:shared").is_none());
+        assert!(state.pricing_cache.get("p1:shared").is_none());
+        assert_eq!(state.price_rate_for("p1", "shared"), 2.5);
+
+        // Changing a config file invalidates pricing and active-channel caches.
+        let _ = state.candidates_for(ClientEndpoint::Chat, "shared");
+        state.pricing_cache.insert("p1:shared".to_string(), 42.0);
+        let mut changed = providers_json.to_string();
+        changed.push('\n');
+        std::fs::write(&providers_path, changed).expect("rewrite providers");
+        state.refresh_caches_if_config_changed();
+        assert!(state.active_cache.get("Chat:shared").is_none());
+        assert!(state.pricing_cache.get("p1:shared").is_none());
+        assert_eq!(state.price_rate_for("p1", "shared"), 2.5);
     }
 }

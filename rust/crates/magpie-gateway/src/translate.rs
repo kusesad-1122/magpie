@@ -1107,7 +1107,10 @@ pub fn chat_to_responses_response(resp: &Value, model: &str) -> Result<Value, Ga
         "output_text": text,
         "usage": {
             "input_tokens": usage.prompt_tokens,
-            "input_tokens_details": { "cached_tokens": usage.cache_read_tokens },
+            "input_tokens_details": {
+                "cached_tokens": usage.cache_read_tokens,
+                "cache_write_tokens": usage.cache_write_tokens
+            },
             "output_tokens": usage.completion_tokens,
             "output_tokens_details": { "reasoning_tokens": 0 },
             "total_tokens": usage.total()

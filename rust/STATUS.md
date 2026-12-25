@@ -28,17 +28,17 @@
 
 | 检查 | 退出码 | 结果 |
 |---|---:|---|
-| `cargo test --workspace --locked` | 0 | 25 个测试套件 ok，**109 passed / 0 failed** |
+| `cargo test --workspace --locked` | 0 | 25 个测试套件 ok，**111 passed / 0 failed** |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 error / 0 warning |
 | `cargo fmt --all --check` | 0 | 通过 |
 | `cargo tree -e features -p magpie-gui \| grep -ci wgpu` | 0 | 0（无活跃 wgpu） |
 | `magpie-rs secret-scan --root . --path rust --path .github/workflows/rust-macos-x86_64.yml --path .gitignore` | 0 | scanned 72 files，0 findings |
-| release `magpie-rs serve` 空闲 | — | RSS 6,444 KB（6.29 MiB）/ top MEM 2188K / footprint 2188 KB |
-| release `magpie-rs serve` 20,000-chunk SSE（3.56 MB） | — | 峰值 RSS 8,024 KB（7.84 MiB）/ top MEM 3764K / footprint 3764 KB |
-| 主二进制体积 | — | 8,280,080 字节（7.90 MiB ≤ 30 MiB） |
+| release `magpie-rs serve` 空闲 | — | RSS 6,864 KB（6.70 MiB）/ top MEM 2516K / footprint 2516 KB |
+| release `magpie-rs serve` 20,000-chunk SSE（3.56 MB） | — | 峰值 RSS 7,984 KB（7.80 MiB）/ top MEM 3620K / footprint 3620 KB |
+| 主二进制体积 | — | 8,473,904 字节（8.08 MiB ≤ 30 MiB） |
 | Go 原版空闲对照 | — | RSS 113,940 KB（111.3 MiB）/ footprint 56 MB |
 
-已知缺口（详见 `rust/PHASE1_DIFF_REPORT.md` §3、§7）：`/v1/models` 命名格式与 Go 不同（裸 id vs `provider/model` + `auto/*`）；Gemini 上游协议选择与 base 后缀归一化；Anthropic 上游仅发 `x-api-key`；Responses usage 缺 `cache_write_tokens`；插件钩子为 Noop，Phase 2 接入真实 bun/js 插件。
+对齐与修复（详见 `rust/PHASE1_DIFF_REPORT.md`）：Go 原版 vs MagpieRS **11/11 差分请求全部一致**；SQLite artifact 表结构对齐 `internal/artifact/db.go` 的 `docs`/`totals` 与索引并 `chmod 0600`；moka 鉴权/定价/活跃渠道缓存 + 配置指纹变更失效已实现并测试。剩余缺口：插件钩子为 Noop（Phase 2 接入真实 bun/js 插件）；`plugin-providers.json` 与 WebSocket/Realtime 未实现；配置变更仅失效缓存、未热重建 provider 池；63 个 P1 包中 2 个 `DONE(P1)`、9 个 `PARTIAL(P1)`、51 个 `TODO(P1)`。
 
 ## 本地验证记录（2026-12-26）
 
@@ -60,10 +60,10 @@
 | Crate | 目标阶段 | 当前状态 | Phase 0 交付 |
 |---|---|---|---|
 | `magpie-core` | P0 / P1 | Phase 1 配置兼容已交付（PARTIAL） | 346-tag `Settings` + `extra` 无损往返、providers/plugins/library/logins/caller-keys/gateway schema、`MAGPIE_CONFIG_DIR`、`verify_repo_state`/`scan_secrets`/`list_go_packages` |
-| `magpie-storage` | P0 / P1 | Phase 1 已交付 | `filelock`、`rusqlite` WAL 账本与迁移、`write_atomic_private`（0600）、`write_safe_gitignore` |
+| `magpie-storage` | P0 / P1 | Phase 1 已交付 | `filelock`、`rusqlite` WAL 账本与迁移、artifact `docs`/`totals` 对齐 Go、`write_atomic_private`（0600）、`write_safe_gitignore` |
 | `magpie-gui` | P0 / P3 | 设计 token + iced 依赖已接入 | `extract_design_tokens`、`render_markdown`、iced 0.14（`tiny-skia`，无 `wgpu`） |
 | `magpie-app` | P0 / P1 | Phase 1 CLI 已交付 | Phase 0 子命令 + `serve`（优雅关闭）/ `status` / `models` / `config validate` / `config diff` / `caller-key list`；6 个单测 |
-| `magpie-gateway` | P1 | Phase 1 核心数据面已交付（PARTIAL） | 多协议端点 + 跨协议转换 + SSE 零缓冲 + 账号池/熔断/重试 + Drop 守卫 + caller-key 鉴权 + moka 缓存 + 账本；40 单测 + 12 集成测试；hooks 为 Noop |
+| `magpie-gateway` | P1 | Phase 1 核心数据面已交付（PARTIAL） | 多协议端点 + 跨协议转换 + SSE 零缓冲 + 账号池/熔断/重试 + Drop 守卫 + caller-key 鉴权 + moka（鉴权/定价/活跃渠道）缓存 + 账本；42 单测 + 12 集成测试；Go 11/11 差分一致；hooks 为 Noop |
 | `magpie-plugin-protocol` | P2 | 骨架 | `RpcRequest` / `RpcOutcome` / `abort` / `credit` / `head` / `chunk` 类型 |
 | `magpie-plugin-bun` | P2 | 骨架 + 脚本内嵌 | BASE `host.js` / `opens.js` / `pi.js` 编译期内嵌；空闲/回收阈值常量 |
 | `magpie-plugin-js` | P2 | 骨架 | `JsEngine::{QuickJs, BunFallback}` |

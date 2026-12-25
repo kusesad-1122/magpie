@@ -6,7 +6,10 @@
 //! (`internal/artifact/db.go`) and the session index
 //! (`internal/sessions/said_index.go`). MagpieRS keeps the same config-file
 //! compatibility for the former and adds a transactional SQLite ledger that
-//! mirrors those record shapes, alongside the artifact document table.
+//! mirrors those record shapes. The artifact document store mirrors
+//! `internal/artifact/db.go` exactly: `docs(path, coll, body, version, updated,
+//! lease_holder, lease_until)`, indexes `docs_coll` / `docs_coll_path`, and the
+//! `totals(k=0, docs, bytes)` rollup row.
 //!
 //! Every connection is configured with:
 //! `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
@@ -121,14 +124,24 @@ CREATE TABLE IF NOT EXISTS credits_daily (
     PRIMARY KEY (day, provider_id)
 );
 
--- Mirrors internal/artifact/db.go's per-artifact document store.
-CREATE TABLE IF NOT EXISTS artifact_docs (
+-- Mirrors internal/artifact/db.go's per-artifact document store (docs + totals).
+CREATE TABLE IF NOT EXISTS docs (
     path TEXT PRIMARY KEY,
-    id TEXT NOT NULL,
+    coll TEXT NOT NULL,
     body TEXT NOT NULL,
     version INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated INTEGER NOT NULL,
+    lease_holder TEXT NOT NULL DEFAULT '',
+    lease_until INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS docs_coll ON docs(coll);
+CREATE INDEX IF NOT EXISTS docs_coll_path ON docs(coll, path);
+CREATE TABLE IF NOT EXISTS totals (
+    k INTEGER PRIMARY KEY CHECK (k = 0),
+    docs INTEGER NOT NULL,
+    bytes INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO totals VALUES (0, 0, 0);
 "#;
 
 const MIGRATIONS: &[&str] = &[MIGRATION_1];
@@ -161,6 +174,12 @@ impl Database {
         let database = Self { conn };
         database.configure()?;
         database.migrate()?;
+        // internal/artifact/db.go chmods its data.db to 0600 after setup.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
         Ok(database)
     }
 
@@ -374,23 +393,70 @@ impl Database {
         }
     }
 
-    /// Insert or replace an artifact document row.
-    pub fn put_artifact_doc(
-        &self,
-        path: &str,
-        id: &str,
-        body: &str,
-        version: i64,
-        now: i64,
-    ) -> Result<(), DbError> {
-        self.conn.execute(
-            "INSERT INTO artifact_docs (path, id, body, version, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(path) DO UPDATE SET body = excluded.body,
-                version = excluded.version, updated_at = excluded.updated_at",
-            params![path, id, body, version, now],
-        )?;
-        Ok(())
+    /// Insert or update an artifact document, mirroring `internal/artifact/db.go`:
+    /// `coll` is the document's collection path (everything before the last
+    /// `/`), `version` increments on every write, and the `totals` rollup row
+    /// tracks document count and total body bytes. Returns the stored version.
+    pub fn put_artifact_doc(&self, path: &str, body: &str, now: i64) -> Result<i64, DbError> {
+        let coll = path.rfind('/').map_or("", |index| &path[..index]);
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let step = (|| -> Result<i64, rusqlite::Error> {
+            let existing: Option<(i64, i64)> = match self.conn.query_row(
+                "SELECT version, octet_length(body) FROM docs WHERE path = ?1",
+                params![path],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ) {
+                Ok(found) => Some(found),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(error) => return Err(error),
+            };
+            let (version, old_len, docs_delta) = match existing {
+                Some((version, old_len)) => (version + 1, old_len, 0_i64),
+                None => (1, 0, 1_i64),
+            };
+            self.conn.execute(
+                "INSERT INTO docs (path, coll, body, version, updated)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(path) DO UPDATE SET body = excluded.body,
+                    version = excluded.version, updated = excluded.updated",
+                params![path, coll, body, version, now],
+            )?;
+            let new_len = body.len() as i64;
+            self.conn.execute(
+                "UPDATE totals SET docs = docs + ?1, bytes = bytes - ?2 + ?3 WHERE k = 0",
+                params![docs_delta, old_len, new_len],
+            )?;
+            Ok(version)
+        })();
+        match step {
+            Ok(version) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(version)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Read one artifact document body.
+    pub fn artifact_doc(&self, path: &str) -> Result<Option<String>, DbError> {
+        let mut statement = self.conn.prepare("SELECT body FROM docs WHERE path = ?1")?;
+        let mut rows = statement.query(params![path])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(row.get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// `(docs, bytes)` from the `totals` rollup row.
+    pub fn artifact_totals(&self) -> Result<(i64, i64), DbError> {
+        Ok(self
+            .conn
+            .query_row("SELECT docs, bytes FROM totals WHERE k = 0", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?)
     }
 }
 
@@ -478,17 +544,36 @@ mod tests {
             4.0
         );
 
-        db.put_artifact_doc("/notes/a", "a", "{\"text\":\"hi\"}", 1, 5)
+        let version = db
+            .put_artifact_doc("/notes/a", "{\"text\":\"hi\"}", 5)
             .expect("artifact");
-        let body: String = db
+        assert_eq!(version, 1);
+        assert_eq!(
+            db.artifact_doc("/notes/a").expect("read artifact"),
+            Some("{\"text\":\"hi\"}".to_string())
+        );
+        let coll: String = db
+            .conn()
+            .query_row("SELECT coll FROM docs WHERE path = '/notes/a'", [], |row| {
+                row.get(0)
+            })
+            .expect("coll");
+        assert_eq!(coll, "/notes");
+        assert_eq!(db.artifact_totals().expect("totals"), (1, 13));
+        let version2 = db
+            .put_artifact_doc("/notes/a", "{\"text\":\"bye\"}", 6)
+            .expect("update artifact");
+        assert_eq!(version2, 2);
+        assert_eq!(db.artifact_totals().expect("totals"), (1, 14));
+        let lease: (String, i64) = db
             .conn()
             .query_row(
-                "SELECT body FROM artifact_docs WHERE path = '/notes/a'",
+                "SELECT lease_holder, lease_until FROM docs WHERE path = '/notes/a'",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .expect("read artifact");
-        assert_eq!(body, "{\"text\":\"hi\"}");
+            .expect("lease columns");
+        assert_eq!(lease, (String::new(), 0));
     }
 
     #[test]
