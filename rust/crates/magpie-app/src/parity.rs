@@ -202,7 +202,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "Phase 0: 533 资产设计 token 提取；iced tiny-skia 窗口 Phase 3",
         ),
         "gwbudget" => entry("magpie-gateway", "P1", "TODO(P1)", "网关额度插件挂载点"),
-        "gwmw" => entry("magpie-gateway", "P2", "TODO(P2)", "网关中间件插件挂载点"),
+        "gwmw" => entry(
+            "magpie-gateway",
+            "P2",
+            "PARTIAL(P2)",
+            "插件网关 hook/router 挂载点已接入；其余挂载点待补",
+        ),
         "gwtool" => entry("magpie-gateway", "P2", "TODO(P2)", "网关内置工具插件挂载点"),
         "h264" => entry("magpie-gui", "P3", "TODO(P3)", "H.264 视频解码辅助"),
         "handoff" => entry(
@@ -224,8 +229,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "jsmod" => entry(
             "magpie-plugin-js",
             "P2",
-            "TODO(P2)",
-            "moejs 单文件插件 JS 模块编译",
+            "PARTIAL(P2)",
+            "rquickjs onRequest/onEvent/onResponse + Intl/async 回落持久化已测；完整 moejs 编译特性部分实现",
         ),
         "jsonread" => entry("magpie-core", "P1", "TODO(P1)", "流式 JSON 读取"),
         "kirocrew" => entry("magpie-agent", "P4", "TODO(P4)", "Kiro Crew 本地格式读取"),
@@ -258,7 +263,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "记忆向量检索（ONNX int8）",
         ),
         "memory" => entry("magpie-agent", "P4", "TODO(P4)", "Memory 页面数据与导入"),
-        "middleware" => entry("magpie-gateway", "P2", "TODO(P2)", "请求/响应中间件管线"),
+        "middleware" => entry(
+            "magpie-gateway",
+            "P2",
+            "PARTIAL(P2)",
+            "GatewayHook/PluginRouter/JsMiddlewareHook 已接入；完整中间件管线部分实现",
+        ),
         "mtls" => entry("magpie-core", "P1", "TODO(P1)", "客户端证书与 TLS 配置"),
         "netfs" => entry(
             "magpie-core",
@@ -292,14 +302,14 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "plugin" => entry(
             "magpie-plugin-bun",
             "P2",
-            "P0",
-            "Phase 0: host/opens/pi 协议 diff 与内嵌；Bun 宿主 Phase 2",
+            "PARTIAL(P2)",
+            "Phase 2: JSON-Lines 协议/Bun 宿主托管/rquickjs 回落/插件包管理/22 插件冒烟通过；目录与认证流程待补",
         ),
         "pluginrt" => entry(
             "magpie-plugin-protocol",
             "P2",
-            "TODO(P2)",
-            "插件运行时协议点与 schema",
+            "PARTIAL(P2)",
+            "JSON-Lines 帧/credit/abort/14 事件/槽位类型已测；Go 全部 schema 点部分覆盖",
         ),
         "ppocr" => entry("magpie-core", "P4", "TODO(P4)", "本地 PP-OCR 文字识别"),
         "presence" => entry("magpie-app", "P4", "TODO(P4)", "单实例存在性检测"),
@@ -517,7 +527,11 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let done_p1 = count_status("DONE(P1)");
     let partial_p1 = count_status("PARTIAL(P1)");
     let todo_p1 = count_status("TODO(P1)");
-    let later = top_dirs.len() - p0_top - done_p1 - partial_p1 - todo_p1;
+    let done_p2 = count_status("DONE(P2)");
+    let partial_p2 = count_status("PARTIAL(P2)");
+    let todo_p2 = count_status("TODO(P2)");
+    let later =
+        top_dirs.len() - p0_top - done_p1 - partial_p1 - todo_p1 - done_p2 - partial_p2 - todo_p2;
     let _ = writeln!(out, "| 状态 `P0`（Phase 0 基线已采集） | {p0_top} |");
     let _ = writeln!(
         out,
@@ -528,7 +542,16 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
         "| 状态 `PARTIAL(P1)`（Phase 1 部分实现，缺口见备注） | {partial_p1} |"
     );
     let _ = writeln!(out, "| 状态 `TODO(P1)`（Phase 1 待实现） | {todo_p1} |");
-    let _ = writeln!(out, "| 状态 `TODO(P2–P4)`（后续阶段待实现） | {later} |\n");
+    let _ = writeln!(
+        out,
+        "| 状态 `DONE(P2)`（Phase 2 已实现且有测试覆盖） | {done_p2} |"
+    );
+    let _ = writeln!(
+        out,
+        "| 状态 `PARTIAL(P2)`（Phase 2 部分实现，缺口见备注） | {partial_p2} |"
+    );
+    let _ = writeln!(out, "| 状态 `TODO(P2)`（Phase 2 待实现） | {todo_p2} |");
+    let _ = writeln!(out, "| 状态 `TODO(P3–P4)`（后续阶段待实现） | {later} |\n");
 
     let _ = writeln!(out, "### 状态图例\n");
     let _ = writeln!(
@@ -542,6 +565,10 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let _ = writeln!(
         out,
         "- `PARTIAL(P1)`：Phase 1 核心已实现并有测试覆盖，缺口见备注。"
+    );
+    let _ = writeln!(
+        out,
+        "- `DONE(P2)` / `PARTIAL(P2)`：Phase 2 插件宿主与中间件已实现/部分实现，见备注。"
     );
     let _ = writeln!(
         out,

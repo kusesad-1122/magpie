@@ -1,16 +1,33 @@
 //! Bun plugin host supervision (Phase 2).
 //!
-//! Phase 0 embeds the pinned upstream host scripts from `internal/plugin/`
-//! so the Rust host runs the exact JavaScript contract shipped by
-//! `yetone/magpie`. Phase 2 adds `tokio::process` lifecycle management, the
-//! JSON-Lines RPC loop, credit backpressure, multi-account slots, safe idle
-//! reclamation and `bun add` / marketplace installation.
+//! Embeds the pinned upstream host scripts from internal/plugin/ so the Rust
+//! host runs the exact JavaScript contract shipped by yetone/magpie. Provides
+//! lazy Bun discovery, content-addressed script materialization, JSON-Lines
+//! RPC multiplexing with credit backpressure, safe idle reclamation, memory
+//! recycling and plugin package management.
 
-/// Upstream `host.js` pinned at the Phase 0 baseline.
+pub mod discovery;
+pub mod error;
+pub mod host;
+pub mod packages;
+pub mod providers;
+pub mod scripts;
+
+pub use discovery::{BunRuntime, BunSource};
+pub use error::BunError;
+pub use host::{
+    FetchItem, FetchStream, HostConfig, HostLaunch, HostMetrics, PluginEntry, PluginHostManager,
+    StreamHead,
+};
+pub use packages::{PLUGINS_DIR, PackageManager, PluginPackage, list_installed, plugins_dir};
+pub use providers::{PluginProviderEntry, load_plugin_providers};
+pub use scripts::HostScripts;
+
+/// Upstream host.js pinned at the Phase 0 baseline.
 pub const UPSTREAM_HOST_JS: &str = include_str!("../../../../internal/plugin/host.js");
-/// Upstream `opens.js` pinned at the Phase 0 baseline.
+/// Upstream opens.js pinned at the Phase 0 baseline.
 pub const UPSTREAM_OPENS_JS: &str = include_str!("../../../../internal/plugin/opens.js");
-/// Upstream `pi.js` pinned at the Phase 0 baseline.
+/// Upstream pi.js pinned at the Phase 0 baseline.
 pub const UPSTREAM_PI_JS: &str = include_str!("../../../../internal/plugin/pi.js");
 
 /// Default idle timeout before a request-only plugin host is reclaimed.

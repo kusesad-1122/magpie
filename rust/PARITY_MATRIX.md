@@ -13,17 +13,21 @@
 | 测试 `.go` 文件 | 7932 |
 | 已映射顶层包 | 143 / 143 |
 | 未映射顶层包 | 0 |
-| 状态 `P0`（Phase 0 基线已采集） | 3 |
+| 状态 `P0`（Phase 0 基线已采集） | 2 |
 | 状态 `DONE(P1)`（Phase 1 已实现且有测试覆盖） | 2 |
 | 状态 `PARTIAL(P1)`（Phase 1 部分实现，缺口见备注） | 9 |
 | 状态 `TODO(P1)`（Phase 1 待实现） | 51 |
-| 状态 `TODO(P2–P4)`（后续阶段待实现） | 78 |
+| 状态 `DONE(P2)`（Phase 2 已实现且有测试覆盖） | 0 |
+| 状态 `PARTIAL(P2)`（Phase 2 部分实现，缺口见备注） | 5 |
+| 状态 `TODO(P2)`（Phase 2 待实现） | 2 |
+| 状态 `TODO(P3–P4)`（后续阶段待实现） | 72 |
 
 ### 状态图例
 
 - `P0`：Phase 0 已采集基线事实或交付基础模块（详见备注），完整功能仍待对应 Phase。
 - `DONE(P1)`：Phase 1 已按 1:1 实现并有单元/集成测试覆盖。
 - `PARTIAL(P1)`：Phase 1 核心已实现并有测试覆盖，缺口见备注。
+- `DONE(P2)` / `PARTIAL(P2)`：Phase 2 插件宿主与中间件已实现/部分实现，见备注。
 - `TODO(P1)` / `TODO(P2)` / `TODO(P3)` / `TODO(P4)`：规划在对应 Phase 实现，尚未开始。
 
 ## 2. 阶段总览
@@ -100,7 +104,7 @@
 | `internal/gui/genpurposes` | 嵌套 | `github.com/yetone/magpie/internal/gui/genpurposes` | 1/0 | `magpie-gui` | P3 | P0 | 嵌套子包（随顶层映射） |
 | `internal/gui/windowshape` | 嵌套 | `github.com/yetone/magpie/internal/gui/windowshape` | 2/0 | `magpie-gui` | P3 | P0 | 嵌套子包（随顶层映射） |
 | `internal/gwbudget` | 顶层 | `github.com/yetone/magpie/internal/gwbudget` | 1/0 | `magpie-gateway` | P1 | TODO(P1) | 网关额度插件挂载点 |
-| `internal/gwmw` | 顶层 | `github.com/yetone/magpie/internal/gwmw` | 1/2 | `magpie-gateway` | P2 | TODO(P2) | 网关中间件插件挂载点 |
+| `internal/gwmw` | 顶层 | `github.com/yetone/magpie/internal/gwmw` | 1/2 | `magpie-gateway` | P2 | PARTIAL(P2) | 插件网关 hook/router 挂载点已接入；其余挂载点待补 |
 | `internal/gwtool` | 顶层 | `github.com/yetone/magpie/internal/gwtool` | 1/0 | `magpie-gateway` | P2 | TODO(P2) | 网关内置工具插件挂载点 |
 | `internal/h264` | 顶层 | `github.com/yetone/magpie/internal/h264` | 4/2 | `magpie-gui` | P3 | TODO(P3) | H.264 视频解码辅助 |
 | `internal/handoff` | 顶层 | `github.com/yetone/magpie/internal/handoff` | 5/4 | `magpie-gateway` | P1 | TODO(P1) | 更新重启时监听 socket 交接 |
@@ -110,7 +114,7 @@
 | `internal/imagemcp` | 顶层 | `github.com/yetone/magpie/internal/imagemcp` | 2/8 | `magpie-agent` | P4 | TODO(P4) | 图像生成 MCP stdio 服务器 |
 | `internal/imgmask` | 顶层 | `github.com/yetone/magpie/internal/imgmask` | 6/8 | `magpie-core` | P4 | TODO(P4) | 图片文字脱敏（PP-OCR） |
 | `internal/jsascii` | 顶层 | `github.com/yetone/magpie/internal/jsascii` | 1/2 | `magpie-web` | P4 | TODO(P4) | 发布版 ASCII-only 脚本打包 |
-| `internal/jsmod` | 顶层 | `github.com/yetone/magpie/internal/jsmod` | 1/0 | `magpie-plugin-js` | P2 | TODO(P2) | moejs 单文件插件 JS 模块编译 |
+| `internal/jsmod` | 顶层 | `github.com/yetone/magpie/internal/jsmod` | 1/0 | `magpie-plugin-js` | P2 | PARTIAL(P2) | rquickjs onRequest/onEvent/onResponse + Intl/async 回落持久化已测；完整 moejs 编译特性部分实现 |
 | `internal/jsonread` | 顶层 | `github.com/yetone/magpie/internal/jsonread` | 1/2 | `magpie-core` | P1 | TODO(P1) | 流式 JSON 读取 |
 | `internal/kirocrew` | 顶层 | `github.com/yetone/magpie/internal/kirocrew` | 2/2 | `magpie-agent` | P4 | TODO(P4) | Kiro Crew 本地格式读取 |
 | `internal/labels` | 顶层 | `github.com/yetone/magpie/internal/labels` | 1/2 | `magpie-core` | P1 | TODO(P1) | 会话标签持久化 |
@@ -129,7 +133,7 @@
 | `internal/memdistill` | 顶层 | `github.com/yetone/magpie/internal/memdistill` | 4/13 | `magpie-agent` | P4 | TODO(P4) | 记忆蒸馏 |
 | `internal/memembed` | 顶层 | `github.com/yetone/magpie/internal/memembed` | 2/1 | `magpie-agent` | P4 | TODO(P4) | 记忆向量检索（ONNX int8） |
 | `internal/memory` | 顶层 | `github.com/yetone/magpie/internal/memory` | 13/19 | `magpie-agent` | P4 | TODO(P4) | Memory 页面数据与导入 |
-| `internal/middleware` | 顶层 | `github.com/yetone/magpie/internal/middleware` | 5/8 | `magpie-gateway` | P2 | TODO(P2) | 请求/响应中间件管线 |
+| `internal/middleware` | 顶层 | `github.com/yetone/magpie/internal/middleware` | 5/8 | `magpie-gateway` | P2 | PARTIAL(P2) | GatewayHook/PluginRouter/JsMiddlewareHook 已接入；完整中间件管线部分实现 |
 | `internal/mtls` | 顶层 | `github.com/yetone/magpie/internal/mtls` | 2/3 | `magpie-core` | P1 | TODO(P1) | 客户端证书与 TLS 配置 |
 | `internal/netfs` | 顶层 | `github.com/yetone/magpie/internal/netfs` | 2/2 | `magpie-core` | P1 | TODO(P1) | 网络文件系统检测（NFS/SMB） |
 | `internal/netguard` | 顶层 | `github.com/yetone/magpie/internal/netguard` | 2/4 | `magpie-core` | P1 | TODO(P1) | 出站请求地址防护 |
@@ -145,8 +149,8 @@
 | `internal/pii/guard` | 嵌套 | `github.com/yetone/magpie/internal/pii/guard` | 14/17 | `magpie-agent` | P4 | TODO(P4) | 嵌套子包（随顶层映射） |
 | `internal/pii/guard/coreml` | 嵌套 | `github.com/yetone/magpie/internal/pii/guard/coreml` | 3/3 | `magpie-agent` | P4 | TODO(P4) | 嵌套子包（随顶层映射） |
 | `internal/pii/guard/levelzero` | 嵌套 | `github.com/yetone/magpie/internal/pii/guard/levelzero` | 6/4 | `magpie-agent` | P4 | TODO(P4) | 嵌套子包（随顶层映射） |
-| `internal/plugin` | 顶层 | `github.com/yetone/magpie/internal/plugin` | 59/223 | `magpie-plugin-bun` | P2 | P0 | Phase 0: host/opens/pi 协议 diff 与内嵌；Bun 宿主 Phase 2 |
-| `internal/pluginrt` | 顶层 | `github.com/yetone/magpie/internal/pluginrt` | 3/4 | `magpie-plugin-protocol` | P2 | TODO(P2) | 插件运行时协议点与 schema |
+| `internal/plugin` | 顶层 | `github.com/yetone/magpie/internal/plugin` | 59/223 | `magpie-plugin-bun` | P2 | PARTIAL(P2) | Phase 2: JSON-Lines 协议/Bun 宿主托管/rquickjs 回落/插件包管理/22 插件冒烟通过；目录与认证流程待补 |
+| `internal/pluginrt` | 顶层 | `github.com/yetone/magpie/internal/pluginrt` | 3/4 | `magpie-plugin-protocol` | P2 | PARTIAL(P2) | JSON-Lines 帧/credit/abort/14 事件/槽位类型已测；Go 全部 schema 点部分覆盖 |
 | `internal/ppocr` | 顶层 | `github.com/yetone/magpie/internal/ppocr` | 9/4 | `magpie-core` | P4 | TODO(P4) | 本地 PP-OCR 文字识别 |
 | `internal/presence` | 顶层 | `github.com/yetone/magpie/internal/presence` | 3/3 | `magpie-app` | P4 | TODO(P4) | 单实例存在性检测 |
 | `internal/probelog` | 顶层 | `github.com/yetone/magpie/internal/probelog` | 1/2 | `magpie-gateway` | P1 | TODO(P1) | 供应商探测请求日志 |

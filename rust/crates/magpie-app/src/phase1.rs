@@ -19,7 +19,8 @@ use magpie_core::{
     PROVIDERS_FILE, SETTINGS_FILE, load_caller_keys, load_gateway_file, load_library, load_logins,
     load_plugins, load_providers, load_settings, mask_secret, resolve_config_dir,
 };
-use magpie_gateway::{GatewayState, serve_with_shutdown};
+use magpie_gateway::{GatewayState, PluginGatewayHook, PluginGatewayRouter, serve_with_shutdown};
+use magpie_plugin_bun::{HostConfig, PluginEntry, PluginHostManager, list_installed};
 use magpie_storage::write_atomic;
 
 type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -63,7 +64,29 @@ pub fn cmd_serve(
     log_level: &str,
 ) -> AppResult<ExitCode> {
     let dir = resolve_cli_config_dir(config_dir)?;
-    let state = std::sync::Arc::new(GatewayState::from_config_dir(&dir)?);
+    let mut state = GatewayState::from_config_dir(&dir)?;
+    // Phase 2: replace the Noop hook/router with plugin-backed implementations.
+    let mut host_config = HostConfig::new(&dir);
+    if let Ok(packages) = list_installed(&dir) {
+        for package in packages {
+            if !package.is_plugin() {
+                continue;
+            }
+            let gateway = package.gateway_path();
+            if gateway.is_some() {
+                let mut entry = PluginEntry::new(package.name.clone(), package.path.clone());
+                entry.gateway = gateway;
+                host_config.plugins.push(entry);
+            }
+        }
+    }
+    let host_manager = std::sync::Arc::new(PluginHostManager::new(host_config));
+    state = state
+        .with_hook(std::sync::Arc::new(PluginGatewayHook::new(
+            host_manager.clone(),
+        )))
+        .with_router(std::sync::Arc::new(PluginGatewayRouter::new(host_manager)));
+    let state = std::sync::Arc::new(state);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

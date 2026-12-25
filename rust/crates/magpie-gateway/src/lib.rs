@@ -11,6 +11,7 @@
 pub mod auth;
 pub mod hooks;
 pub mod ledger;
+pub mod plugin_hooks;
 pub mod pool;
 pub mod server;
 pub mod sse;
@@ -51,6 +52,9 @@ pub use hooks::{
     ProviderRequest,
 };
 pub use ledger::{Ledger, LedgerSnapshot, QuotaGuard};
+pub use plugin_hooks::{
+    JsMiddlewareHook, PluginGatewayHook, PluginGatewayRouter, interpret_begin_reply,
+};
 pub use pool::{Account, AccountPool, BreakerConfig, CircuitBreaker, accounts_from_providers};
 pub use server::{
     ClientEndpoint, GatewayState, build_router, convert_request, parse_retry_codes,

@@ -963,8 +963,7 @@ async fn caller_key_auth_local_key_and_lan_policy() {
     // LAN policy: remote callers are refused while lan is off.
     assert!(
         state
-            .authorizer
-            .authorize(Some("caller-secret-1"), false)
+            .authorize_presented(Some("caller-secret-1"), false)
             .is_err()
     );
 
@@ -995,14 +994,12 @@ async fn caller_key_auth_local_key_and_lan_policy() {
         BreakerConfig::default(),
     );
     let ctx = lan_state
-        .authorizer
-        .authorize(Some("caller-secret-1"), false)
+        .authorize_presented(Some("caller-secret-1"), false)
         .expect("lan key");
     assert_eq!(ctx.key_id.as_deref(), Some("k1"));
     assert!(
         lan_state
-            .authorizer
-            .authorize(Some("caller-secret-2"), false)
+            .authorize_presented(Some("caller-secret-2"), false)
             .is_err()
     );
 }

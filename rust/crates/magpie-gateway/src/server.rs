@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -21,8 +21,8 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use magpie_core::{
-    CALLER_KEYS_FILE, CallerKey, GatewayError, PROVIDERS_FILE, ProvidersConfig, SETTINGS_FILE,
-    Settings, load_caller_keys, load_providers, load_settings,
+    CALLER_KEYS_FILE, CallerKey, GatewayError, PROVIDERS_FILE, Provider, ProvidersConfig,
+    SETTINGS_FILE, Settings, load_caller_keys, load_providers, load_settings,
 };
 
 use crate::WireProtocol;
@@ -141,50 +141,22 @@ impl Candidate {
     }
 }
 
-/// Shared gateway state.
-pub struct GatewayState {
+/// Dynamic configuration rebuilt when config files change on disk.
+pub struct RuntimeConfig {
     /// Loaded settings.
     pub settings: Settings,
-    /// Loaded providers document.
+    /// Loaded providers document (providers.json plus plugin-providers.json).
     pub providers: ProvidersConfig,
     /// Account pools per protocol.
     pub pools: HashMap<WireProtocol, AccountPool>,
-    /// Token ledger and in-flight guards.
-    pub ledger: Ledger,
-    /// Cached caller authorizer.
-    pub authorizer: Authorizer,
-    /// Per-account circuit breaker.
-    pub breaker: CircuitBreaker,
-    /// Plugin middleware hook.
-    pub hook: Arc<dyn GatewayHook>,
-    /// Plugin provider router.
-    pub router: Arc<dyn PluginRouter>,
-    /// Upstream HTTP client.
-    pub upstream: UpstreamClient,
     /// Status codes that trigger failover/retry.
     pub retry_codes: Vec<u16>,
-    /// Configured in-place retry count (`None` = upstream default).
+    /// Configured in-place retry count (None = upstream default).
     pub retry_count: Option<usize>,
-    /// Process start instant.
-    pub started_at: Instant,
-    /// Config directory this state was loaded from, if any.
-    pub config_dir: Option<std::path::PathBuf>,
-    /// moka cache: `provider_id:model` → effective price-rate multiplier.
-    pub pricing_cache: Cache<String, f64>,
-    /// moka cache: `endpoint:model` → ordered active routing candidates.
-    pub active_cache: Cache<String, Vec<Candidate>>,
-    /// Last observed config-file fingerprint used to invalidate hot caches.
-    config_stamp: Mutex<Option<u64>>,
 }
 
-impl GatewayState {
-    /// Build state from loaded configuration parts.
-    pub fn from_parts(
-        settings: Settings,
-        providers: ProvidersConfig,
-        caller_keys: Vec<CallerKey>,
-        breaker_config: BreakerConfig,
-    ) -> Self {
+impl RuntimeConfig {
+    fn build(settings: Settings, providers: ProvidersConfig) -> Self {
         let provider_list = providers.providers.clone().unwrap_or_default();
         let mut pools = HashMap::new();
         for protocol in [
@@ -200,7 +172,55 @@ impl GatewayState {
         }
         let retry_codes = parse_retry_codes(settings.retry_codes.as_deref());
         let retry_count = settings.retry_count.map(|value| value.max(0) as usize);
-        let authorizer = Authorizer::new(AuthPolicy::from_settings(&settings, caller_keys));
+        Self {
+            settings,
+            providers,
+            pools,
+            retry_codes,
+            retry_count,
+        }
+    }
+}
+
+/// Shared gateway state.
+pub struct GatewayState {
+    runtime: RwLock<Arc<RuntimeConfig>>,
+    /// Token ledger and in-flight guards.
+    pub ledger: Ledger,
+    authorizer: RwLock<Arc<Authorizer>>,
+    /// Per-account circuit breaker.
+    pub breaker: CircuitBreaker,
+    /// Plugin middleware hook.
+    pub hook: Arc<dyn GatewayHook>,
+    /// Plugin provider router.
+    pub router: Arc<dyn PluginRouter>,
+    /// Upstream HTTP client.
+    pub upstream: UpstreamClient,
+    /// Process start instant.
+    pub started_at: Instant,
+    /// Config directory this state was loaded from, if any.
+    pub config_dir: Option<std::path::PathBuf>,
+    /// moka cache: provider_id:model -> effective price-rate multiplier.
+    pub pricing_cache: Cache<String, f64>,
+    /// moka cache: endpoint:model -> ordered active routing candidates.
+    pub active_cache: Cache<String, Vec<Candidate>>,
+    /// Last observed config-file fingerprint used to invalidate hot caches.
+    config_stamp: Mutex<Option<u64>>,
+}
+
+impl GatewayState {
+    /// Build state from loaded configuration parts.
+    pub fn from_parts(
+        settings: Settings,
+        providers: ProvidersConfig,
+        caller_keys: Vec<CallerKey>,
+        breaker_config: BreakerConfig,
+    ) -> Self {
+        let runtime = Arc::new(RuntimeConfig::build(settings, providers));
+        let authorizer = Arc::new(Authorizer::new(AuthPolicy::from_settings(
+            &runtime.settings,
+            caller_keys,
+        )));
         let pricing_cache = Cache::builder()
             .max_capacity(4096)
             .time_to_live(Duration::from_secs(300))
@@ -210,17 +230,13 @@ impl GatewayState {
             .time_to_live(Duration::from_secs(60))
             .build();
         Self {
-            settings,
-            providers,
-            pools,
+            runtime: RwLock::new(runtime),
             ledger: Ledger::new(None),
-            authorizer,
+            authorizer: RwLock::new(authorizer),
             breaker: CircuitBreaker::new(breaker_config),
             hook: Arc::new(NoopHook),
             router: Arc::new(NoopPluginRouter),
             upstream: UpstreamClient::new(Duration::from_secs(600)),
-            retry_codes,
-            retry_count,
             started_at: Instant::now(),
             config_dir: None,
             pricing_cache,
@@ -232,12 +248,7 @@ impl GatewayState {
     /// Load `settings.json`, `providers.json` and `caller-keys.json` from
     /// `dir` and build gateway state.
     pub fn from_config_dir(dir: &Path) -> Result<Self, GatewayError> {
-        let settings = load_settings(&dir.join(SETTINGS_FILE))
-            .map_err(|error| GatewayError::Config(error.to_string()))?;
-        let providers = load_providers(&dir.join(PROVIDERS_FILE))
-            .map_err(|error| GatewayError::Config(error.to_string()))?;
-        let caller_keys = load_caller_keys(&dir.join(CALLER_KEYS_FILE))
-            .map_err(|error| GatewayError::Config(error.to_string()))?;
+        let (settings, providers, caller_keys) = load_runtime_files(dir)?;
         let mut state =
             Self::from_parts(settings, providers, caller_keys, BreakerConfig::default());
         state.config_dir = Some(dir.to_path_buf());
@@ -255,7 +266,12 @@ impl GatewayState {
 
         let dir = self.config_dir.as_ref()?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for file in [SETTINGS_FILE, PROVIDERS_FILE, CALLER_KEYS_FILE] {
+        for file in [
+            SETTINGS_FILE,
+            PROVIDERS_FILE,
+            CALLER_KEYS_FILE,
+            PLUGIN_PROVIDERS_FILE,
+        ] {
             file.hash(&mut hasher);
             match std::fs::metadata(dir.join(file)) {
                 Ok(meta) => {
@@ -273,28 +289,67 @@ impl GatewayState {
         Some(hasher.finish())
     }
 
+    fn runtime_snapshot(&self) -> Arc<RuntimeConfig> {
+        self.runtime
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn authorizer_snapshot(&self) -> Arc<Authorizer> {
+        self.authorizer
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
     /// Drop every hot-path moka cache: auth decisions, pricing and active channels.
     pub fn invalidate_caches(&self) {
-        self.authorizer.invalidate();
+        self.authorizer_snapshot().invalidate();
         self.pricing_cache.invalidate_all();
         self.active_cache.invalidate_all();
     }
 
-    /// Invalidate hot-path caches when any config file changed on disk.
-    pub fn refresh_caches_if_config_changed(&self) {
+    /// Reload settings/providers/plugin-providers/caller-keys when any config
+    /// file changed on disk. Rebuilds provider pools and swaps the authorizer.
+    pub fn reload_config(&self) -> Result<bool, GatewayError> {
         let Some(stamp) = self.config_fingerprint() else {
-            return;
+            return Ok(false);
         };
         let mut observed = self
             .config_stamp
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(previous) = *observed
-            && previous != stamp
-        {
-            self.invalidate_caches();
+        if *observed == Some(stamp) {
+            return Ok(false);
         }
+        let Some(dir) = self.config_dir.as_deref() else {
+            return Ok(false);
+        };
+        let (settings, providers, caller_keys) = load_runtime_files(dir)?;
+        let authorizer = Arc::new(Authorizer::new(AuthPolicy::from_settings(
+            &settings,
+            caller_keys,
+        )));
+        let runtime = Arc::new(RuntimeConfig::build(settings, providers));
+        *self
+            .runtime
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = runtime;
+        *self
+            .authorizer
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = authorizer;
+        self.invalidate_caches();
         *observed = Some(stamp);
+        Ok(true)
+    }
+
+    /// Invalidate (and reload when files changed) hot-path caches.
+    pub fn refresh_caches_if_config_changed(&self) {
+        if let Err(error) = self.reload_config() {
+            tracing::warn!("gateway config reload skipped: {error}");
+        }
     }
 
     /// Effective price-rate multiplier for a provider/model pair (moka cached).
@@ -303,7 +358,8 @@ impl GatewayState {
         if let Some(rate) = self.pricing_cache.get(&key) {
             return rate;
         }
-        let rate = self
+        let runtime = self.runtime_snapshot();
+        let rate = runtime
             .providers
             .active_providers()
             .find(|provider| provider.id.as_deref() == Some(provider_id))
@@ -312,6 +368,15 @@ impl GatewayState {
             .unwrap_or(1.0);
         self.pricing_cache.insert(key, rate);
         rate
+    }
+
+    /// Authorize a presented secret directly (in-process callers and tests).
+    pub fn authorize_presented(
+        &self,
+        presented: Option<&str>,
+        is_local: bool,
+    ) -> Result<AuthContext, GatewayError> {
+        self.authorizer_snapshot().authorize(presented, is_local)
     }
 
     /// Install a custom plugin hook.
@@ -328,7 +393,9 @@ impl GatewayState {
 
     /// Provider ids of active providers.
     pub fn provider_ids(&self) -> Vec<String> {
-        self.providers
+        let runtime = self.runtime_snapshot();
+        runtime
+            .providers
             .active_providers()
             .filter_map(|provider| provider.id.clone())
             .collect()
@@ -340,7 +407,8 @@ impl GatewayState {
     /// an `auto/<model>` alias first, then each provider lists
     /// `<provider>/<model>` rows in provider order.
     pub fn models(&self) -> Vec<Value> {
-        let providers: Vec<_> = self.providers.active_providers().collect();
+        let runtime = self.runtime_snapshot();
+        let providers: Vec<_> = runtime.providers.active_providers().collect();
         let mut counts: HashMap<String, usize> = HashMap::new();
         for provider in &providers {
             for model in provider.model_ids() {
@@ -387,10 +455,11 @@ impl GatewayState {
         if let Some(cached) = self.active_cache.get(&cache_key) {
             return cached;
         }
+        let runtime = self.runtime_snapshot();
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for protocol in endpoint.protocol_order() {
-            if let Some(pool) = self.pools.get(&protocol) {
+            if let Some(pool) = runtime.pools.get(&protocol) {
                 for account in pool.candidates(model, &[]) {
                     let key = format!("{protocol:?}:{}", account.id);
                     if seen.insert(key) {
@@ -401,6 +470,48 @@ impl GatewayState {
         }
         self.active_cache.insert(cache_key, out.clone());
         out
+    }
+}
+
+const PLUGIN_PROVIDERS_FILE: &str = "plugin-providers.json";
+
+fn load_runtime_files(
+    dir: &Path,
+) -> Result<(Settings, ProvidersConfig, Vec<CallerKey>), GatewayError> {
+    let settings = load_settings(&dir.join(SETTINGS_FILE))
+        .map_err(|error| GatewayError::Config(error.to_string()))?;
+    let mut providers = load_providers(&dir.join(PROVIDERS_FILE))
+        .map_err(|error| GatewayError::Config(error.to_string()))?;
+    let plugin_providers = magpie_plugin_bun::load_plugin_providers(dir).unwrap_or_default();
+    merge_plugin_providers(&mut providers, &plugin_providers);
+    let caller_keys = load_caller_keys(&dir.join(CALLER_KEYS_FILE))
+        .map_err(|error| GatewayError::Config(error.to_string()))?;
+    Ok((settings, providers, caller_keys))
+}
+
+fn merge_plugin_providers(
+    providers: &mut ProvidersConfig,
+    entries: &[magpie_plugin_bun::PluginProviderEntry],
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let list = providers.providers.get_or_insert_with(Vec::new);
+    for entry in entries {
+        list.retain(|existing| existing.id.as_deref() != Some(entry.id.as_str()));
+        let base = entry.base.clone();
+        list.push(Provider {
+            id: Some(entry.id.clone()),
+            name: Some(entry.name.clone().unwrap_or_else(|| entry.id.clone())),
+            display_name: entry.name.clone(),
+            key: entry.key.clone(),
+            chat: entry.chat.clone().or_else(|| base.clone()),
+            anthropic: entry.anthropic.clone().or_else(|| base.clone()),
+            gemini: entry.gemini.clone().or_else(|| base.clone()),
+            models: Some(entry.model_ids()),
+            off: Some(entry.off),
+            ..Provider::default()
+        });
     }
 }
 
@@ -736,7 +847,7 @@ fn authorize(
         query_key(uri),
     );
     state
-        .authorizer
+        .authorizer_snapshot()
         .authorize(secret.as_deref(), peer.ip().is_loopback())
 }
 
@@ -899,6 +1010,7 @@ async fn proxy_inner(
     path_model: Option<String>,
 ) -> Result<Response, GatewayError> {
     let auth = authorize(&state, &headers, &uri, peer)?;
+    let runtime = state.runtime_snapshot();
 
     let mut body_json: Value = if body.is_empty() {
         json!({})
@@ -982,7 +1094,7 @@ async fn proxy_inner(
     let mut last_error: Option<GatewayError> = None;
     let mut in_place_retries: usize = 0;
     let mut total_attempts: usize = 0;
-    let max_total_attempts = candidates.len() + state.retry_count.unwrap_or(3) + 2;
+    let max_total_attempts = candidates.len() + runtime.retry_count.unwrap_or(3) + 2;
     let mut previous_breaker: Option<String> = None;
 
     loop {
@@ -1015,7 +1127,7 @@ async fn proxy_inner(
                 }
             }
         } else if let Some(previous) = last_candidate.clone() {
-            let limit = state
+            let limit = runtime
                 .retry_count
                 .unwrap_or(if last_status == Some(429) { 3 } else { 2 });
             if in_place_retries >= limit {
@@ -1167,7 +1279,7 @@ async fn proxy_inner(
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.parse::<u64>().ok());
                 let bytes = response.bytes().await.unwrap_or_default();
-                if state.retry_codes.contains(&status) {
+                if runtime.retry_codes.contains(&status) {
                     let message = extract_error_message(&bytes);
                     let opened = state.breaker.record_failure(&breaker_key, Instant::now());
                     if opened {
@@ -1475,5 +1587,42 @@ mod tests {
         assert!(state.active_cache.get("Chat:shared").is_none());
         assert!(state.pricing_cache.get("p1:shared").is_none());
         assert_eq!(state.price_rate_for("p1", "shared"), 2.5);
+    }
+
+    #[test]
+    fn plugin_providers_json_hot_reload_rebuilds_pools_and_authorizer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(SETTINGS_FILE), "{}\n").expect("settings");
+        std::fs::write(dir.path().join(PROVIDERS_FILE), r#"{"providers":[]}"#).expect("providers");
+        std::fs::write(dir.path().join(CALLER_KEYS_FILE), "[]\n").expect("keys");
+        let state = GatewayState::from_config_dir(dir.path()).expect("state");
+        assert!(state.models().is_empty());
+        assert!(!state.reload_config().expect("noop reload"));
+
+        std::fs::write(
+            dir.path().join("plugin-providers.json"),
+            json!([{"id": "plug", "chat": "http://127.0.0.1:9/v1", "models": ["pm"]}]).to_string(),
+        )
+        .expect("plugin providers");
+        assert!(state.reload_config().expect("reload"));
+        let ids: Vec<String> = state
+            .models()
+            .iter()
+            .filter_map(|row| row["id"].as_str().map(str::to_string))
+            .collect();
+        assert!(ids.contains(&"plug/pm".to_string()), "ids={ids:?}");
+        assert!(!state.candidates_for(ClientEndpoint::Chat, "pm").is_empty());
+        assert!(!state.reload_config().expect("second reload"));
+
+        std::fs::write(
+            dir.path().join(CALLER_KEYS_FILE),
+            r#"[{"id":"k1","lan":false,"name":"K","secret":"s1"}]"#,
+        )
+        .expect("keys2");
+        assert!(state.reload_config().expect("reload keys"));
+        let ctx = state
+            .authorize_presented(Some("s1"), true)
+            .expect("new key accepted after reload");
+        assert_eq!(ctx.key_id.as_deref(), Some("k1"));
     }
 }

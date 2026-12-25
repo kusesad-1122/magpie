@@ -48,13 +48,14 @@ uuid = { version = "1.30", features = ["v4"] }
 # wgpu/Metal/Vulkan backends stay out of the default feature set on purpose.
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "image", "svg", "advanced", "tokio"] }
 
+rquickjs = "0.15"
 [workspace.metadata.locked_stack]
 # Promoted into [workspace.dependencies] as each phase consumes them.
 rust-embed = "8.14"
+rquickjs = "0.15"
 ratatui = "0.30 (features = [crossterm])"
 crossterm = "0.29"
 tray-icon = "0.29"
-rquickjs = "0.15"
 anyhow = "1.0"
 dirs = "7.0"
 

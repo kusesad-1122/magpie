@@ -7,6 +7,7 @@
 
 mod parity;
 mod phase1;
+mod phase2;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -148,6 +149,49 @@ enum Commands {
         #[command(subcommand)]
         command: CallerKeyCommand,
     },
+    /// Manage plugin packages and inspect the plugin host (Phase 2).
+    Plugins {
+        #[command(subcommand)]
+        command: PluginsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginsCommand {
+    /// List installed plugin packages and dynamic plugin providers.
+    List {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install a plugin package into <config_dir>/plugins.
+    Install {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// npm spec, git spec or local tarball path.
+        spec: String,
+    },
+    /// Remove an installed plugin package.
+    Remove {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Installed package name.
+        name: String,
+    },
+    /// Show Bun discovery, installed plugins and host policy status.
+    Status {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -201,7 +245,7 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             println!("config_dir: {}", config_dir().display());
             println!("config_override_env: {CONFIG_DIR_ENV}");
             println!(
-                "phase: 1 (config schema, storage, gateway data plane; plugin/gui phases pending)"
+                "phase: 2 (plugin protocol, Bun host, rquickjs middleware, gateway data plane; gui pending)"
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -302,6 +346,20 @@ fn run(command: Commands) -> AppResult<ExitCode> {
         Commands::CallerKey { command } => match command {
             CallerKeyCommand::List { config_dir, json } => {
                 phase1::cmd_caller_key_list(config_dir.as_deref(), json)
+            }
+        },
+        Commands::Plugins { command } => match command {
+            PluginsCommand::List { config_dir, json } => {
+                phase2::cmd_plugins_list(config_dir.as_deref(), json)
+            }
+            PluginsCommand::Install { config_dir, spec } => {
+                phase2::cmd_plugins_install(config_dir.as_deref(), &spec)
+            }
+            PluginsCommand::Remove { config_dir, name } => {
+                phase2::cmd_plugins_remove(config_dir.as_deref(), &name)
+            }
+            PluginsCommand::Status { config_dir, json } => {
+                phase2::cmd_plugins_status(config_dir.as_deref(), json)
             }
         },
     }

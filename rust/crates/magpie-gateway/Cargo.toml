@@ -13,6 +13,8 @@ bytes = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
 magpie-core = { path = "../magpie-core" }
+magpie-plugin-bun = { path = "../magpie-plugin-bun" }
+magpie-plugin-js = { path = "../magpie-plugin-js" }
 moka = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

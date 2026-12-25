@@ -1,6 +1,6 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 1（配置兼容 + SQLite WAL 存储 + 网关核心 + CLI 差分验收）**
+> 最后更新：2026-12-26 · 当前阶段：**Phase 2（双引擎插件宿主 Bun + rquickjs、网关 hook/router 接入、插件 CLI 与 22 插件隔离验收）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
 ## Phase 0 交付清单
@@ -40,6 +40,34 @@
 
 对齐与修复（详见 `rust/PHASE1_DIFF_REPORT.md`）：Go 原版 vs MagpieRS **11/11 差分请求全部一致**；SQLite artifact 表结构对齐 `internal/artifact/db.go` 的 `docs`/`totals` 与索引并 `chmod 0600`；moka 鉴权/定价/活跃渠道缓存 + 配置指纹变更失效已实现并测试。剩余缺口：插件钩子为 Noop（Phase 2 接入真实 bun/js 插件）；`plugin-providers.json` 与 WebSocket/Realtime 未实现；配置变更仅失效缓存、未热重建 provider 池；63 个 P1 包中 2 个 `DONE(P1)`、9 个 `PARTIAL(P1)`、51 个 `TODO(P1)`。
 
+## Phase 2 交付清单（2026-12-26）
+
+- [x] **Phase 1 收口**：强制有序 429→200 故障转移（Rust 集成测试 + Go vs Rust 隔离差分两侧上游序列均为 `bad` → `good`）；`GatewayState::reload_config` 随 `plugin-providers.json` 热重载重建 provider 池/authorizer/缓存。
+- [x] `magpie-plugin-protocol`：JSON-Lines 帧编解码、`decode_frame_limited` 长度上限、`CreditWindow` 背压、`PluginRpcChannel::abort_request`/`credit`、14 种 BASE 事件（含 `cliProgress`/`loading`）+ 未知事件透传、`SlotKey` 多账号槽位、`RenewalLock`、`RpcEvent`。
+- [x] `magpie-plugin-bun`：Bun 探测（`MAGPIE_BUN_BIN`/只读 cache/`PATH`）、`host.js`/`opens.js`/`pi.js` 内容寻址物化、`tokio::process` 宿主与进程组、RPC 多路复用、流式 `head`/`chunk`/`credit` 背压、`abort`、事件广播、`HostMetrics`、空闲 300s 回收（daemon/timer/watcher/`in_flight>0` 保护）、`Bun.gc()` 触发、RSS 256 MiB 空闲热换、`bun add/remove/update` 限定 `<config_dir>/plugins`、`plugin-providers.json` 加载、令牌孤儿清理。
+- [x] `magpie-plugin-js`：`rquickjs 0.15` 单文件 moejs（`onRequest`/`onResponse`/`onEvent`）；`Intl`/async/Node 内建缺失自动判定并回落 `magpie-plugin-bun`；`FallbackCache` 持久化回落标记。
+- [x] `magpie-gateway`：`PluginGatewayHook` / `PluginGatewayRouter` / `JsMiddlewareHook` 替换 Noop 实现并接入 `serve`；`JsMiddlewareHook` 使用专用工作线程承载非 `Send` 的 QuickJS 运行时；配置指纹纳入 `plugin-providers.json`。
+- [x] `magpie-app`：新增 `plugins list` / `install` / `remove` / `status`（强制 `--config-dir` 或 `MAGPIE_CONFIG_DIR`）；`version` 更新为 Phase 2。
+- [x] 隔离实测（`rust/PHASE2_PLUGIN_REPORT.md`）：本机 22 插件只读拷贝到 `/tmp/phase2-plugins-test/config`，真实 Bun 1.5.0 加载 22 插件（`providers` RPC 28 个 provider、`gatewayStates` 1 个 hook），空宿主 23.5 MiB vs 22 插件宿主 417.8 MiB；合成插件 tarball 安装/移除通过；`rquickjs→bun` 回落持久化通过；shutdown 后残留进程 0。
+- [x] `rust/PARITY_MATRIX.md` 更新：`P0` 2 / `DONE(P1)` 2 / `PARTIAL(P1)` 9 / `TODO(P1)` 51 / `DONE(P2)` 0 / `PARTIAL(P2)` 5 / `TODO(P2)` 2 / `TODO(P3–P4)` 72。
+
+### Phase 2 测试与实测数据（2026-12-26）
+
+| 检查 | 退出码 | 结果 |
+|---|---:|---|
+| `cargo test --workspace --locked` | 0 | 27 个测试套件 ok，**149 passed / 0 failed** |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 error / 0 warning |
+| `cargo fmt --all --check` | 0 | 通过 |
+| `cargo tree -e features -p magpie-gui \| grep -ci wgpu` | 0 | 0 |
+| `magpie-rs secret-scan ...` | 0 | 0 findings |
+| `unsafe` / 根目录 `*.go` 改动 | — | 0 / 0 |
+| release `magpie-rs serve` 空闲 | — | RSS 5,280 KB（5.16 MiB）/ top MEM 1852K / footprint 1852 KB |
+| 主二进制体积 | — | 9,209,760 bytes（8.78 MiB ≤ 30 MiB） |
+| 空 Bun 宿主 RSS | — | 24,604,672 bytes（23.5 MiB） |
+| 22 插件 Bun 宿主 RSS | — | 438,112,256 bytes（417.8 MiB），`trigger_gc` 成功，shutdown 后残留 0 |
+
+已知限制：`rquickjs` 仅同步中间件（`Promise` 自动回落）；`PluginGatewayHook` 暂未发出 `close`/`signIn` 操作；daemon/timer/watcher 保护基于元数据标志与令牌孤儿清理；`internal/plugin` 等 59 文件包仍未完全 1:1 迁移（`PARTIAL(P2)`/`TODO(P2)`）。详见 `rust/PHASE2_PLUGIN_REPORT.md` 第 8 节。
+
 ## 本地验证记录（2026-12-26）
 
 | 命令 | 退出码 | 结果 |
@@ -62,11 +90,11 @@
 | `magpie-core` | P0 / P1 | Phase 1 配置兼容已交付（PARTIAL） | 346-tag `Settings` + `extra` 无损往返、providers/plugins/library/logins/caller-keys/gateway schema、`MAGPIE_CONFIG_DIR`、`verify_repo_state`/`scan_secrets`/`list_go_packages` |
 | `magpie-storage` | P0 / P1 | Phase 1 已交付 | `filelock`、`rusqlite` WAL 账本与迁移、artifact `docs`/`totals` 对齐 Go、`write_atomic_private`（0600）、`write_safe_gitignore` |
 | `magpie-gui` | P0 / P3 | 设计 token + iced 依赖已接入 | `extract_design_tokens`、`render_markdown`、iced 0.14（`tiny-skia`，无 `wgpu`） |
-| `magpie-app` | P0 / P1 | Phase 1 CLI 已交付 | Phase 0 子命令 + `serve`（优雅关闭）/ `status` / `models` / `config validate` / `config diff` / `caller-key list`；6 个单测 |
-| `magpie-gateway` | P1 | Phase 1 核心数据面已交付（PARTIAL） | 多协议端点 + 跨协议转换 + SSE 零缓冲 + 账号池/熔断/重试 + Drop 守卫 + caller-key 鉴权 + moka（鉴权/定价/活跃渠道）缓存 + 账本；42 单测 + 12 集成测试；Go 11/11 差分一致；hooks 为 Noop |
-| `magpie-plugin-protocol` | P2 | 骨架 | `RpcRequest` / `RpcOutcome` / `abort` / `credit` / `head` / `chunk` 类型 |
-| `magpie-plugin-bun` | P2 | 骨架 + 脚本内嵌 | BASE `host.js` / `opens.js` / `pi.js` 编译期内嵌；空闲/回收阈值常量 |
-| `magpie-plugin-js` | P2 | 骨架 | `JsEngine::{QuickJs, BunFallback}` |
+| `magpie-app` | P0 / P1 / P2 | Phase 2 CLI 已交付 | Phase 0/1 子命令 + `plugins list/install/remove/status`；`serve` 接入插件 hook/router；9 个单测 |
+| `magpie-gateway` | P1 / P2 | Phase 2 已接入插件 hook/router（PARTIAL） | 多协议/SSE/账号池/熔断/账本/moka 缓存/热重载；45 单测 + 12 集成；`PluginGatewayHook`/`PluginGatewayRouter`/`JsMiddlewareHook` 接入；Go 11/11 差分一致 |
+| `magpie-plugin-protocol` | P2 | Phase 2 已交付（PARTIAL(P2)） | JSON-Lines 帧编解码、长度上限、`CreditWindow`、`abort`/`credit`、14 事件 + 未知透传、`SlotKey`、`RenewalLock`、`RpcEvent`；11 单测 |
+| `magpie-plugin-bun` | P2 | Phase 2 已交付（PARTIAL(P2)） | Bun 探测、脚本物化、`tokio::process` 宿主、RPC 多路复用、credit 背压、abort、事件、空闲回收/GC/RSS 热换、`bun add/remove/update`、`plugin-providers.json`、令牌孤儿清理；11 单测 + 8 集成 + 22 插件真实冒烟 |
+| `magpie-plugin-js` | P2 | Phase 2 已交付（PARTIAL(P2)） | `rquickjs 0.15` 单文件 `onRequest`/`onResponse`/`onEvent`、`Intl`/async 回落判定、`FallbackCache` 持久化、`JsEngine`；6 单测 |
 | `magpie-agent` | P4 | 骨架 | `AgentKind`（Claude Code / Codex / Claude Desktop） |
 | `magpie-sync` | P4 | 骨架 | `SyncBackend`（WebDAV / S3 / GitHub） |
 | `magpie-web` | P4 | 骨架 | 内嵌上游 `index.html`，资产目录常量 |
@@ -98,6 +126,7 @@
 |---|---|---|---|---|
 | Phase 0 首次绿灯 | `809f5e74ce4dc6c1f4f6d34558d9958fc92566e4` | ✅ success（全部 14 步通过） | https://github.com/kusesad-1122/magpie/actions/runs/51824500011 | `MagpieRS-x86_64`（2,275,773 bytes zip）：`MagpieRS-x86_64.tar.gz` `1730c640c00a1e673518523a72e8f3c8bf4c92a4806d9a0375a9caa09e7c3d69`；`MagpieRS-x86_64.dmg` `dcf91c40b0b6727c2fdb17c4baccdd4cc82a79203c9ace036d2705b2ceef285f` |
 | Phase 1 绿灯 | `ee8f098e3fdaae956816f7a93274dfaba9b57c1e` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51833137687 | `MagpieRS-x86_64`：`MagpieRS-x86_64.tar.gz` `da612a88ff053bd042724f3690a854daf54fcdc8330a14eb45415a414870067e`；`MagpieRS-x86_64.dmg` `44a7c8df876f88f2b3d9fd39fb4c1ecbb7fbba01470a14afbdd533331f992661` |
+| Phase 1 收尾绿灯 | `47d864b03ca2820783487765c5c9bb70418a1dfb` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51839038251 | `MagpieRS-x86_64`：`MagpieRS-x86_64.tar.gz` `491ec8cf3d0da78be87a2f3dbdbb104c95c1b0c6774b99f3d18abc43ffaedf8b`；`MagpieRS-x86_64.dmg` `9be5a5c7a9b58ea5787c3fdf32fe3ecfd0edd2461caa85661b37bd4534deb490` |
 
 > 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
 
@@ -105,8 +134,8 @@
 
 > Phase 1 Artifact 校验（本地下载后）：`shasum -a 256 -c SHA256SUMS` 两项 OK、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、`magpie-rs version` 输出 `magpie-rs 0.1.0` / `renderer: iced/tiny-skia` / `phase: 1`；`MagpieRS-x86_64.tar.gz` 3.3 MiB、`MagpieRS-x86_64.dmg` 3.8 MiB。
 
-## 下一步（等待主脑确认后进入 Phase 2）
+## 下一步（等待主脑确认后进入 Phase 3）
 
-1. `magpie-plugin-protocol` / `magpie-plugin-bun` / `magpie-plugin-js`：JSON-Lines RPC 1:1 复刻（credit 背压、abort、log/toast/auth、多账号槽位）、Bun 宿主托管（懒加载、安全回收、daemon/timer/watcher 托管）、rquickjs 优先 + Bun 自动回落。
-2. 将 Phase 2 插件实现接入 `GatewayHook` / `PluginRouter`，替换 Noop 实现；补齐 `plugin-providers.json` 动态 provider。
-3. 补齐 Phase 1 差分记录的四项差异：`/v1/models` 命名格式、Gemini base 归一化、Anthropic 双鉴权头、Responses usage 字段完整度。
+1. `magpie-gui`：iced 0.14 + `tiny-skia` 纯 CPU 渲染主窗口、托盘、主题与 105 个设计变量，零 WebKit / 零 wgpu。
+2. 补齐 Phase 2 遗留：`internal/plugin` 剩余目录/认证流程、`gwtool` 网关内置工具、`qoder` 账号迁移、`gatewayRequest` `close`/`signIn` 操作与完整中间件管线。
+3. 维持 Phase 5 内存门槛：关窗 ≤ 25 MiB RSS / ≤ 35 MiB MEM、开窗 ≤ 80 MiB MEM、零 WebKit、主二进制 ≤ 30 MiB。
