@@ -12,8 +12,8 @@
 - [x] `rust/DESIGN_TOKENS.md`：533 个资产、78 Light / 46 Dark 变量、46 圆角值、135 阴影值、30 字号值、216 个 SVG 图标（由 `extract_design_tokens` 自动生成）
 - [x] `rust/` Cargo Workspace：12 个库 crate + `magpie-app`（二进制 `magpie-rs`），edition 2024，`unsafe_code = "forbid"`，release `opt-level = "s"` / `lto = "thin"` / `codegen-units = 1` / `strip = true` / `panic = "unwind"`
 - [x] `rust/packaging/macos/Info.plist.template`（Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`）与 `package_app.sh`（ad-hoc codesign + `.tar.gz` + `.dmg` + `SHA256SUMS`）
-- [x] `.github/workflows/rust-macos-x86_64.yml`：`macos-15-intel`，秘密扫描 → fmt → clippy `-D warnings` → test → 文档一致性 → release 构建 → 打包 → Artifact 上传
-- [ ] 推送 `feat/rust-rewrite` 并取得首个 CI 绿灯 Artifact（run URL 见下方「CI 记录」）
+- [x] `.github/workflows/rust-macos-x86_64.yml`：`macos-26-intel`（原生 x86_64；`macos-15-intel` / `macos-latest` 在该仓库排队无 runner，实测 `macos-26-intel` 即时调度；直接使用 runner 预装 Rust 1.100.1），秘密扫描 → fmt → clippy `-D warnings` → test → 文档一致性 → release 构建 → 打包 → Artifact 上传
+- [x] 推送 `feat/rust-rewrite` 并取得首个 CI 绿灯 Artifact（commit `809f5e74ce4dc6c1f4f6d34558d9958fc92566e4`，run `51824500011`，详见「CI 记录」）
 
 ## 本地验证记录（2026-12-26）
 
@@ -27,6 +27,8 @@
 | `magpie-rs design-tokens --assets internal/gui/assets` | 0 | 533 资产 / 78 Light / 46 Dark / 216 SVG |
 | `magpie-rs secret-scan --root . --path rust --path .github/workflows/rust-macos-x86_64.yml --path .gitignore` | 0 | 0 findings |
 | `magpie-rs verify-repo --repo . --expect-branch feat/rust-rewrite --expect-head 6617cf56ad1f792d8387c8c60411f2072c29e3ae` | 0 | 分支 / HEAD / remotes 一致 |
+| `cargo build --release --locked --target x86_64-apple-darwin -p magpie-app` | 0 | release 二进制 `2.2 MiB`（远低于 30 MiB 门槛） |
+| `rust/packaging/macos/package_app.sh`（release 本地试跑） | 0 | `MagpieRS-x86_64.tar.gz` 914 KiB、`MagpieRS-x86_64.dmg` 1.3 MiB、codesign verify 通过 |
 
 ## Rust Crate 状态
 
@@ -69,7 +71,9 @@
 
 | Run | Commit | 状态 | Run URL | Artifacts / SHA256 |
 |---|---|---|---|---|
-| Phase 0 首次 CI | 待推送 | 待运行 | — | — |
+| Phase 0 首次绿灯 | `809f5e74ce4dc6c1f4f6d34558d9958fc92566e4` | ✅ success（全部 14 步通过） | https://github.com/kusesad-1122/magpie/actions/runs/51824500011 | `MagpieRS-x86_64`（2,275,773 bytes zip）：`MagpieRS-x86_64.tar.gz` `1730c640c00a1e673518523a72e8f3c8bf4c92a4806d9a0375a9caa09e7c3d69`；`MagpieRS-x86_64.dmg` `dcf91c40b0b6727c2fdb17c4baccdd4cc82a79203c9ace036d2705b2ceef285f` |
+
+> 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
 
 ## 下一步（等待确认后进入 Phase 1）
 
