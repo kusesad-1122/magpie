@@ -20,12 +20,16 @@ env:
 
 jobs:
   probe:
-    name: probe (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, macos-15-intel, macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - name: Probe
-        run: echo "probe ok"
+        run: echo "probe ok on ${{ matrix.os }}"
 
   gate-and-package:
     name: gate + package (macos-latest -> x86_64-apple-darwin)
