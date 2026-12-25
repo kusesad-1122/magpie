@@ -11,10 +11,6 @@ on:
       - '.github/workflows/rust-macos-x86_64.yml'
   workflow_dispatch:
 
-concurrency:
-  group: rust-macos-x86_64-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 
