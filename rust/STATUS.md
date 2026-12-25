@@ -97,8 +97,13 @@
 | Run | Commit | 状态 | Run URL | Artifacts / SHA256 |
 |---|---|---|---|---|
 | Phase 0 首次绿灯 | `809f5e74ce4dc6c1f4f6d34558d9958fc92566e4` | ✅ success（全部 14 步通过） | https://github.com/kusesad-1122/magpie/actions/runs/51824500011 | `MagpieRS-x86_64`（2,275,773 bytes zip）：`MagpieRS-x86_64.tar.gz` `1730c640c00a1e673518523a72e8f3c8bf4c92a4806d9a0375a9caa09e7c3d69`；`MagpieRS-x86_64.dmg` `dcf91c40b0b6727c2fdb17c4baccdd4cc82a79203c9ace036d2705b2ceef285f` |
+| Phase 1 绿灯 | `ee8f098e3fdaae956816f7a93274dfaba9b57c1e` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51833137687 | `MagpieRS-x86_64`：`MagpieRS-x86_64.tar.gz` `da612a88ff053bd042724f3690a854daf54fcdc8330a14eb45415a414870067e`；`MagpieRS-x86_64.dmg` `44a7c8df876f88f2b3d9fd39fb4c1ecbb7fbba01470a14afbdd533331f992661` |
 
 > 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
+
+
+
+> Phase 1 Artifact 校验（本地下载后）：`shasum -a 256 -c SHA256SUMS` 两项 OK、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、`magpie-rs version` 输出 `magpie-rs 0.1.0` / `renderer: iced/tiny-skia` / `phase: 1`；`MagpieRS-x86_64.tar.gz` 3.3 MiB、`MagpieRS-x86_64.dmg` 3.8 MiB。
 
 ## 下一步（等待主脑确认后进入 Phase 2）
 
