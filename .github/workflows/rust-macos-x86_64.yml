@@ -24,9 +24,10 @@ env:
 
 jobs:
   gate-and-package:
-    name: gate + package (macos-15-intel)
-    # macos-15-intel is GitHub's public x86_64 macOS runner label.
-    runs-on: macos-15-intel
+    name: gate + package (macos-latest -> x86_64-apple-darwin)
+    # macos-15-intel queued without a runner for 12+ minutes, so this job uses
+    # the approved fallback: macos-latest + cross-compile to x86_64-apple-darwin.
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -34,7 +35,7 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (x86_64 target)
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
