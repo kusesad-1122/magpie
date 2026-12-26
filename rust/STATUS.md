@@ -93,6 +93,7 @@
 | VRAM `debug.nvrmfb_vram_mapped_bytes` | 同进程 before/open/closed 与 10 轮前后均 `delta = 0` |
 | 真实托盘交互 | 五菜单项点击全部生效；`tray=window` 物理左键打开窗口 1 个；Quit/SIGTERM 后公告删除、端口释放 |
 | 截图 | 仓外 10 张 PNG，均 `1180×760`（Light/Dark 各 providers/gateway/plugins/usage/settings），5 轮巡检日志 `complete` |
+| CI / Artifact | run `51897333215` success；Artifact 11,735,192 bytes；`shasum -c` 两项 OK；`codesign --verify --deep --strict` OK |
 
 **未达/口径说明**：托盘 `ps RSS` 38.5 MiB 超过字面 25 MiB 门槛；该值包含 AppKit/NVMTL 等系统共享库 clean resident pages（`top MEM` 与 `footprint` 均 11 MB，进程 private dirty 约 11 MB）。未使用 `unsafe` 或外力强制清理共享页来伪造 RSS。新增记录见 `rust/PHASE3_GUI_REPORT.md`。
 
@@ -157,6 +158,8 @@
 | Phase 1 绿灯 | `ee8f098e3fdaae956816f7a93274dfaba9b57c1e` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51833137687 | `MagpieRS-x86_64`：`MagpieRS-x86_64.tar.gz` `da612a88ff053bd042724f3690a854daf54fcdc8330a14eb45415a414870067e`；`MagpieRS-x86_64.dmg` `44a7c8df876f88f2b3d9fd39fb4c1ecbb7fbba01470a14afbdd533331f992661` |
 | Phase 1 收尾绿灯 | `47d864b03ca2820783487765c5c9bb70418a1dfb` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51839038251 | `MagpieRS-x86_64`：`MagpieRS-x86_64.tar.gz` `491ec8cf3d0da78be87a2f3dbdbb104c95c1b0c6774b99f3d18abc43ffaedf8b`；`MagpieRS-x86_64.dmg` `9be5a5c7a9b58ea5787c3fdf32fe3ecfd0edd2461caa85661b37bd4534deb490` |
 | Phase 2 绿灯 | `82f2b733c6b8b7e4a46b07326d29dfbff2c63524` | ✅ success（14 步通过） | https://github.com/kusesad-1122/magpie/actions/runs/51845512767 | `MagpieRS-x86_64` artifact 7,982,672 bytes；GitHub digest `sha256:30bf3775df46b6ef4cbeef802513491a578a3a626f1fae609a7ce9e61b3e4870` |
+| Phase 3 首推（门禁修复前） | `28a7932b57f7f6aeb958fefc3a54a315ff2fc7e7` | ❌ 失败：浅克隆 `git diff ...HEAD` 无 merge-base；前 8 步通过 | https://github.com/kusesad-1122/magpie/actions/runs/51896449009 | 未上传 Artifact |
+| Phase 3 绿灯 | `44a1711dbecc3854c3c876043d4e5312a0031799` | ✅ success（23m18s） | https://github.com/kusesad-1122/magpie/actions/runs/51897333215 | Artifact 11,735,192 bytes，digest `sha256:001d09293bb123b68c38e75d55cb9e19b49924c3f95c00eab9605d189dfe2e42`；tar `84ed61d9a2b8a880906d19c0fe8aa3ecbfe2f12c7d426ca3c934fa8c95970820`；dmg `8be20a966d0fe4ea081d591e0a1d62060e7f89dd0701ce989719f57ee746c6b9` |
 
 > 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
 

@@ -1,6 +1,7 @@
 # Phase 3 原生桌面与托盘验收报告
 
 > 日期：2026-12-26 · 分支：`feat/rust-rewrite` · 基线：`82f2b733c6b8b7e4a46b07326d29dfbff2c63524`（Phase 2 CI `51845512767` success）
+> Phase 3 实现：`28a7932b57f7f6aeb958fefc3a54a315ff2fc7e7`；CI 浅克隆修复：`44a1711dbecc3854c3c876043d4e5312a0031799`
 > 范围：纯 Rust `iced 0.14`（`tiny-skia`）桌面窗口、菜单栏托盘、共享 Gateway 生命周期、Window Drop 清理与 P3 包。
 
 ## 1. 架构与实现
@@ -61,7 +62,7 @@
 
 | 项目 | 实测 | 门槛/结论 |
 |---|---|---|
-| Release 主二进制 | **11,210,360 bytes = 10.69 MiB** | ≤30 MiB ✅ |
+| Release 主二进制（未签名构建产物） | **11,210,360 bytes = 10.69 MiB** | ≤30 MiB ✅ |
 | Workspace 测试 | **179 passed / 0 failed**，27 suites | 全部通过 ✅ |
 | 托盘空闲 `top MEM` | **11M** | ≤35 MiB MEM ✅ |
 | 托盘空闲 footprint | **11 MB** | ≤35 MiB ✅ |
@@ -74,7 +75,7 @@
 | 10 轮开关窗后 10 秒 | `top MEM 26M` / footprint 26 MB / 窗口数 0；marker `final_closed`→10s `dwell_complete` | ≤35 MiB ✅ |
 | 10 轮后 `ps RSS` | 75,996 KiB = 74.21 MiB | 仅记录；对应“回落”门槛为 MEM |
 | 截图 | 10 张 PNG，均 1180×760；`tour.log` 逐张记录尺寸并 `complete` | ✅ |
-| 本地签名包 | tar 5.4 MiB / dmg 5.9 MiB；`codesign --verify --deep --strict` OK；Bundle ID `com.kusesad.magpie-rs`；`LSUIElement=true` | ✅ |
+| CI 签名包 | 包内主二进制 `11,316,224 bytes = 10.79 MiB`（含 ad-hoc 签名）；tar 5.4 MiB / dmg 5.9 MiB；`codesign --verify --deep --strict` OK；Bundle ID `com.kusesad.magpie-rs`；`LSUIElement=true` | ✅ |
 
 ### RSS 口径与未达项
 
@@ -91,4 +92,13 @@
 - secret-scan、PARITY_MATRIX / DESIGN_TOKENS 再生成 diff、workflow 的 wgpu/unsafe/Go 基线/二进制体积/SHA256 新门禁均已落地
 - 本地 `package_app.sh` + `shasum -a 256 -c SHA256SUMS` + `codesign --verify --deep --strict` 通过
 
-CI 结果与 Artifact 校验在首次推送后回填本报告及 `STATUS.md`。
+## 6. CI 与 Artifact
+
+- 首次 Phase 3 CI `51896449009`（commit `28a7932b57f7f6aeb958fefc3a54a315ff2fc7e7`）在前 8 项门禁（含 179 tests、clippy、安全 lint）通过后，于新增 Go 基线步骤失败：浅克隆 fetch 基线后 `git diff A...B` 需要 merge-base，而 CI runner 无该历史（exit 128）。
+- 修复 commit `44a1711dbecc3854c3c876043d4e5312a0031799` 将校验改为直接比较两个提交树：`git diff --name-only "$base" HEAD -- '*.go'`，不依赖 merge-base。
+- 绿灯：GitHub Actions run [`51897333215`](https://github.com/kusesad-1122/magpie/actions/runs/51897333215)，commit `44a1711dbecc3854c3c876043d4e5312a0031799`，**success**（23m18s；全部步骤含上传与缓存后处理通过）。
+- Artifact `MagpieRS-x86_64`：11,735,192 bytes；GitHub digest `sha256:001d09293bb123b68c38e75d55cb9e19b49924c3f95c00eab9605d189dfe2e42`。
+- 本地下载后 `shasum -a 256 -c SHA256SUMS` 两项 OK：
+  - `MagpieRS-x86_64.tar.gz`：`84ed61d9a2b8a880906d19c0fe8aa3ecbfe2f12c7d426ca3c934fa8c95970820`
+  - `MagpieRS-x86_64.dmg`：`8be20a966d0fe4ea081d591e0a1d62060e7f89dd0701ce989719f57ee746c6b9`
+- Artifact `codesign --verify --deep --strict`、`file`（Mach-O 64-bit x86_64）、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、`magpie-rs version`（`renderer: iced/tiny-skia` / `phase: 3`）全部通过。
