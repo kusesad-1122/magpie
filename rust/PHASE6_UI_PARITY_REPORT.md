@@ -54,7 +54,7 @@
 | WebKit 子进程 | 0 | 0 |
 | Release 二进制 | 14,209,232 bytes（13.55 MiB） | ≤ 30 MiB |
 
-本地门禁：`secret-scan`（139 files / 0 findings）、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（29 suites / **238 passed / 0 failed**）、无 `wgpu`、零自有 `unsafe`、Go 基线 0 改动、非测试 `.unwrap()` 仅 `design_tokens.rs` 两个静态正则的编译期 `expect`（CI 门禁口径与既往一致）、`DESIGN_TOKENS.md` / `PARITY_MATRIX.md` 按 CI 命令重生成无 diff。
+本地门禁：`secret-scan`（140 files / 0 findings）、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（29 suites / **238 passed / 0 failed**）、无 `wgpu`、零自有 `unsafe`、Go 基线 0 改动、非测试 `.unwrap()` 仅 `design_tokens.rs` 两个静态正则的编译期 `expect`（CI 门禁口径与既往一致）、`DESIGN_TOKENS.md` / `PARITY_MATRIX.md` 按 CI 命令重生成无 diff。
 
 ## 6. 诚实差异（iced/纯 CPU 架构与数据口径）
 
@@ -71,4 +71,6 @@
 - `scratch/phase6_compare/`：26 张并排对比图
 - `scratch/phase6_align_report.txt` + `scratch/check_ui_align.py`
 - `rust/PHASE6_UI_PARITY_REPORT.md`（本文件）、`scratch/handoff_phase6.md`
-- CI run 与 Artifact 校验结果见 `rust/STATUS.md` 回填行。
+- CI run [`51966911812`](https://github.com/kusesad-1122/magpie/actions/runs/51966911812)（实现提交 `a61c11141`）：**success**（16 步全绿）。
+- Artifact `MagpieRS-x86_64`：13,964,875 bytes，digest `sha256:59d6b7c07ca736af7df3682abacd80ac36a2d1e16a72ee76a3f69055aa15fd9e`；tar `d6880396012687ab7f687ba98fa62ee6a56de516bd5b517ee89b8361b910bacd`；dmg `6de3db607c7add4259c2e5b0d5b4d70591be57f73248ada2c3226cac7bccc85d`；本地下载后 `shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、raw 14,342,672 bytes（CI 构建口径）、`phase: 5`。
+- 文档回填提交 `e5731e4f7` 只改 `rust/STATUS.md`；本报告的 CI 段落随后补记，最终 HEAD 再次 CI 全绿后收尾。
