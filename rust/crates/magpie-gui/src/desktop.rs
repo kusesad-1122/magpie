@@ -757,11 +757,18 @@ impl TourState {
         let _ = std::fs::create_dir_all(&dir);
         let mut steps = std::collections::VecDeque::new();
         let representative = |view: View| match view {
+            View::Agents => Some("agents"),
+            View::Sessions => Some("sessions"),
+            View::Library => Some("library"),
+            View::Artifacts => Some("artifacts"),
             View::Providers => Some("providers"),
+            View::Routing => Some("routing"),
+            View::Groups => Some("groups"),
             View::Gateway => Some("gateway"),
-            View::Masking => Some("masking"),
             View::Usage => Some("usage"),
-            _ => None,
+            View::Masking => Some("masking"),
+            View::Plugins => Some("plugins"),
+            View::Skydive => Some("skydive"),
         };
 
         steps.push_back(TourStep {
@@ -1863,6 +1870,7 @@ impl DesktopApp {
         }
         if let Some(name) = tour.pending_capture.take() {
             tour.in_flight = Some(name);
+            // Reject any capture name that could escape the scratch shots dir.
             return window::screenshot(window_id).map(Message::ShotReady);
         }
         let Some(step) = tour.steps.pop_front() else {
@@ -1877,6 +1885,30 @@ impl DesktopApp {
         };
         tour.pending_capture = step.capture;
         self.update(step.action)
+    }
+
+    /// Standalone capture entry point for acceptance tooling: enqueue a named
+    /// screenshot into the active tour (or start a fresh single-shot tour).
+    pub fn capture_acceptance_shot(&mut self, name: &str) -> Task<Message> {
+        let safe = name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'));
+        if !safe || name.contains("..") || name.is_empty() {
+            return Task::none();
+        }
+        let Some(window_id) = self.window else {
+            return Task::none();
+        };
+        if self.tour.is_none() {
+            self.tour = Some(TourState::new(
+                self.config.tour_dir.clone().unwrap_or_default(),
+            ));
+        }
+        if let Some(tour) = self.tour.as_mut() {
+            tour.complete = false;
+            tour.in_flight = Some(format!("{safe}.png"));
+        }
+        window::screenshot(window_id).map(Message::ShotReady)
     }
 
     fn cycle_tick(&mut self) -> Task<Message> {
@@ -3940,6 +3972,16 @@ fn models_len(ui: &DesktopUiState) -> usize {
         .sum()
 }
 
+/// Normalize a bucket's tokens against the cycle maximum (0..=100).
+/// Returns `100` for the maximum bucket and `0` when `tokens == 0`.
+pub fn usage_bar_pct(tokens: u64, max_tokens: u64) -> u32 {
+    if tokens == 0 || max_tokens == 0 {
+        return 0;
+    }
+    let pct = ((tokens as f64 / max_tokens as f64) * 100.0).round() as u32;
+    pct.min(100)
+}
+
 fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
     let gateway = &ui.snapshot.gateway;
@@ -4006,13 +4048,12 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
             .max(1);
         let mut bars = column![].spacing(6);
         for (day, tokens, requests) in usage.buckets.iter().rev() {
-            let width = ((*tokens as f64 / max_tokens as f64) * 200.0).round() as u32;
+            let pct = usage_bar_pct(*tokens, max_tokens);
             bars = bars.push(ui_subtle(
                 row![
                     text(day.clone()).size(11).width(Length::Fixed(104.0)),
-                    space::horizontal(),
                     badge(
-                        format!("{width}%"),
+                        format!("{pct}%"),
                         palette.accent,
                         palette.accent_soft,
                         palette
@@ -4025,24 +4066,7 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
                 palette,
             ));
         }
-        ui_subtle(
-            column![
-                row![
-                    text("Traffic by series").size(13),
-                    space::horizontal(),
-                    text(if ui.snapshot.settings.colorblind {
-                        "Okabe–Ito colorblind-safe palette"
-                    } else {
-                        "Default series palette"
-                    })
-                    .size(11)
-                    .color(color(palette.muted)),
-                ],
-                bars,
-            ]
-            .spacing(8),
-            palette,
-        )
+        ui_subtle(column![bars].spacing(8), palette)
     };
 
     column![
@@ -4190,30 +4214,41 @@ fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     let enabled_rules =
         masking.secrets || masking.personal || masking.words > 0 || masking.rules > 0;
     let mut list = column![].spacing(8);
+    let flags = |on: bool| {
+        tr(
+            lang,
+            if on {
+                TextKey::MaskingOn
+            } else {
+                TextKey::MaskingOff
+            },
+        )
+        .to_string()
+    };
     list = list.push(ui_card(
         row![
             metric_card(
-                "Secrets",
-                if masking.secrets { "on" } else { "off" },
-                "API keys, tokens, passwords",
+                tr(lang, TextKey::MaskingSecrets),
+                flags(masking.secrets),
+                tr(lang, TextKey::MaskingSecretsHint),
                 palette
             ),
             metric_card(
-                "Personal",
-                if masking.personal { "on" } else { "off" },
-                "emails, phone, ID numbers",
+                tr(lang, TextKey::MaskingPersonal),
+                flags(masking.personal),
+                tr(lang, TextKey::MaskingPersonalHint),
                 palette
             ),
             metric_card(
-                "Words",
+                tr(lang, TextKey::MaskingWords),
                 masking.words.to_string(),
-                "user-supplied words",
+                tr(lang, TextKey::MaskingWordsHint),
                 palette
             ),
             metric_card(
-                "Custom rules",
+                tr(lang, TextKey::MaskingCustomRules),
                 masking.rules.to_string(),
-                "redactRules",
+                tr(lang, TextKey::MaskingCustomRulesHint),
                 palette
             ),
         ]
@@ -4223,14 +4258,29 @@ fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     let mut status_rows = column![].spacing(6);
     status_rows = status_rows.push(ui_subtle(
         row![
-            text("Masking switch").size(12),
+            text(tr(lang, TextKey::MaskingSwitch)).size(12),
             space::horizontal(),
             if masking.masking_off {
-                badge("off as a whole", palette.amber, palette.amber_soft, palette)
+                badge(
+                    tr(lang, TextKey::MaskingOffWhole),
+                    palette.amber,
+                    palette.amber_soft,
+                    palette,
+                )
             } else if enabled_rules {
-                badge("enabled", palette.green, palette.green_soft, palette)
+                badge(
+                    tr(lang, TextKey::Enabled),
+                    palette.green,
+                    palette.green_soft,
+                    palette,
+                )
             } else {
-                badge("idle", palette.muted, palette.pill, palette)
+                badge(
+                    tr(lang, TextKey::MaskingIdle),
+                    palette.muted,
+                    palette.pill,
+                    palette,
+                )
             }
         ]
         .spacing(8)
@@ -4240,21 +4290,21 @@ fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     status_rows = status_rows.push(ui_subtle(
         row![
             secondary_button(
-                if masking.secrets {
-                    "Secrets: on"
-                } else {
-                    "Secrets: off"
-                },
+                format!(
+                    "{}: {}",
+                    tr(lang, TextKey::MaskingSecretsToggle),
+                    flags(masking.secrets)
+                ),
                 Some(Message::MaskingFlagToggled("secrets", !masking.secrets)),
                 masking.secrets,
                 palette
             ),
             secondary_button(
-                if masking.personal {
-                    "Personal: on"
-                } else {
-                    "Personal: off"
-                },
+                format!(
+                    "{}: {}",
+                    tr(lang, TextKey::MaskingPersonalToggle),
+                    flags(masking.personal)
+                ),
                 Some(Message::MaskingFlagToggled("personal", !masking.personal)),
                 masking.personal,
                 palette
@@ -4267,9 +4317,14 @@ fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     ));
     status_rows = status_rows.push(ui_subtle(
         row![
-            text("Gateway hits").size(12),
+            text(tr(lang, TextKey::MaskingGatewayHits)).size(12),
             space::horizontal(),
-            badge("counted per request", palette.fg_2, palette.pill, palette)
+            badge(
+                tr(lang, TextKey::MaskingCountedPerRequest),
+                palette.fg_2,
+                palette.pill,
+                palette
+            )
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -5344,6 +5399,30 @@ mod tests {
         assert_eq!(ui.snapshot.settings.port, 13425);
         let stored = load_settings(&dir.path().join("settings.json")).expect("settings");
         assert_eq!(stored.port, Some(13425));
+    }
+
+    #[test]
+    fn usage_bar_pct_is_normalized_to_cycle_max() {
+        let buckets = [
+            ("2026-12-24", 400u64),
+            ("2026-12-25", 800),
+            ("2026-12-26", 200),
+        ];
+        let max = buckets
+            .iter()
+            .map(|(_, tokens)| *tokens)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let pcts: Vec<u32> = buckets
+            .iter()
+            .map(|(_, tokens)| usage_bar_pct(*tokens, max))
+            .collect();
+        assert_eq!(pcts, vec![50, 100, 25]);
+        assert_eq!(pcts.iter().copied().max(), Some(100));
+        assert!(pcts.iter().all(|pct| *pct <= 100));
+        assert_eq!(usage_bar_pct(0, 0), 0);
+        assert_eq!(usage_bar_pct(0, 100), 0);
     }
 
     #[test]

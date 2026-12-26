@@ -1,7 +1,18 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 4（TUI/Web/Agent/Sync/macOS 生命周期 + GUI 真实数据接线；CI run `51922774726` success）**
+> 最后更新：2026-12-26 · 当前阶段：**Phase 5（最终全量终验；本地门禁与隔离 A/B 全绿，待提交后跑 CI）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
+
+## Phase 5 交付清单（本地门禁与隔离 A/B 全绿，待提交后 CI）
+
+- [x] 截图微瑕修复：`usage` 去重标题 + `usage_bar_pct` 上限 100%、`masking` 全中文化、`version` phase 5、PTY 按键读取修复（`LeaveAlternateScreen` 成对）
+- [x] 复用约束落地：`magpie-storage::text::read_text_file`、`magpie-core::git_state::verify_base_commit`、`resolve_cli_config_dir` 红线扩展、`rehearse_steady_swap`、`DesktopApp::capture_acceptance_shot`
+- [x] 切换/回滚脚本：`cutover_to_magpie_rs.sh` / `rollback_to_go_magpie.sh` 默认 dry-run，`/tmp/phase5-cutover-sandbox/` 六步演练全过（现役未执行）
+- [x] 隔离 A/B：托盘 `top MEM 11M` / `footprint 11 MB`（Go 现役 183M）、GUI 峰值 `top MEM 38M`、10 轮关窗稳定 `39M`、VRAM delta 0、`serve` 20,000 chunk SSE 3200K→3612K、Web idle 1800K
+- [x] 插件/双引擎/子系统：23 包隔离元数据发现、合成包安装移除闭环、25 项双引擎单测、0 Phase 5 孤儿 `magpie-bun`、TUI PTY 正常退出、Web API 与网关 6 协议差分 200/429→200/脱敏/SQLite 全过
+- [x] 最终门禁：`secret-scan` 121 files / 0 findings、`fmt`、`clippy -D warnings`、`cargo test --workspace --locked`（29 suites / 237 passed / 0 failed）、`wgpu` 空、零自有 `unsafe`、Go 基线 0 改动、文档重生成一致
+- [x] 最终截图包 `scratch/phase5_shots/`：26 张 1180×760
+- [ ] 提交后 CI run 与 Artifact 校验（详见 `PHASE5_FINAL_ACCEPTANCE.md`）
 
 ## Phase 4 交付清单（CI run `51922774726` success，commit `24725ae8d`）
 

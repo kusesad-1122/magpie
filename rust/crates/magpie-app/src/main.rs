@@ -326,6 +326,12 @@ enum LifecycleCommand {
         /// Staged replacement directory.
         #[arg(long)]
         staged: PathBuf,
+        /// Sandbox root confining both paths (default: parent of current).
+        #[arg(long)]
+        sandbox: Option<PathBuf>,
+        /// Validate only; do not perform the swap.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
     },
     /// Atomically write a file and read it back with concurrent-safe helpers.
     AtomicWrite {
@@ -424,7 +430,9 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             println!("renderer: {RENDERER_BACKEND}");
             println!("config_dir: {}", config_dir().display());
             println!("config_override_env: {CONFIG_DIR_ENV}");
-            println!("phase: 4 (iced tiny-skia desktop, ratatui TUI, embedded web API, sync)");
+            println!(
+                "phase: 5 (release candidate; iced tiny-skia, dual plugin host, TUI, web API, sync)"
+            );
             Ok(ExitCode::SUCCESS)
         }
         Commands::VerifyRepo {
@@ -664,17 +672,23 @@ fn run_lifecycle(command: LifecycleCommand) -> AppResult<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        LifecycleCommand::SteadySwap { current, staged } => {
-            // Refuse to swap into the real default config dir.
-            let default_real = magpie_core::config_dir();
-            if current == default_real {
-                return Err("steady swap refuses the real config directory".into());
-            }
-            lifecycle::steady_swap(&current, &staged)?;
+        LifecycleCommand::SteadySwap {
+            current,
+            staged,
+            sandbox,
+            dry_run,
+        } => {
+            let sandbox_root = sandbox.unwrap_or_else(|| {
+                current
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| current.clone())
+            });
+            let report =
+                lifecycle::rehearse_steady_swap(&sandbox_root, &current, &staged, dry_run)?;
             println!(
-                "atomically swapped {} with {}",
-                current.display(),
-                staged.display()
+                "steady-swap dry_run={} from={} to={} rolled_back={}",
+                report.dry_run, report.from, report.to, report.rolled_back
             );
             Ok(ExitCode::SUCCESS)
         }

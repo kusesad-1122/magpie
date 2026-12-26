@@ -8,8 +8,10 @@ pub mod atomic;
 pub mod filelock;
 pub mod gitignore;
 pub mod sqlite;
+pub mod text;
 
 pub use atomic::{write_atomic, write_atomic_private, write_atomic_with_mode};
 pub use filelock::{FileLock, LockError};
 pub use gitignore::{SECURITY_PATTERNS, write_safe_gitignore};
 pub use sqlite::{Database, DbError, UsageRecord, now_ms};
+pub use text::read_text_file;

@@ -40,18 +40,71 @@ const CONFIG_FILES: &[&str] = &[
 /// neither is set the command refuses instead of touching the live
 /// `~/.config/magpie/` directory.
 pub fn resolve_cli_config_dir(flag: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(dir) = flag.filter(|dir| !dir.as_os_str().is_empty()) {
-        return Ok(dir.to_path_buf());
-    }
-    if let Some(dir) = std::env::var_os(CONFIG_DIR_ENV).map(PathBuf::from)
+    let dir = if let Some(dir) = flag.filter(|dir| !dir.as_os_str().is_empty()) {
+        dir.to_path_buf()
+    } else if let Some(dir) = std::env::var_os(CONFIG_DIR_ENV).map(PathBuf::from)
         && !dir.as_os_str().is_empty()
     {
-        return Ok(dir);
+        dir
+    } else {
+        return Err(format!(
+            "refusing to use the default ~/.config/magpie; pass --config-dir or set {CONFIG_DIR_ENV} (resolved default: {})",
+            resolve_config_dir(None, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+                .display()
+        ));
+    };
+    assert_isolated_path(&dir)?;
+    Ok(dir)
+}
+
+/// Assert that an isolated configuration path does not alias protected live
+/// resources (the default config dir, the installed app, LaunchAgents, the
+/// real home Claude/Codex folders, or the workspace `.breezell/` directory).
+///
+/// Returns the canonical path when it exists so callers can compare safely.
+pub fn assert_isolated_path(path: &Path) -> Result<PathBuf, String> {
+    if path.as_os_str().is_empty() {
+        return Err("isolated path must not be empty".to_string());
     }
-    Err(format!(
-        "refusing to use the default ~/.config/magpie; pass --config-dir or set {CONFIG_DIR_ENV} (resolved default: {})",
-        resolve_config_dir(None, std::env::var_os("HOME").map(PathBuf::from).as_deref()).display()
-    ))
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut protected = Vec::new();
+    if let Some(home) = &home {
+        protected.push(home.join(".config/magpie"));
+        protected.push(home.join("Library/LaunchAgents"));
+        protected.push(home.join(".claude"));
+        protected.push(home.join(".codex"));
+        protected.push(home.join(".breezell"));
+    }
+    protected.push(PathBuf::from("/Applications/magpie.app"));
+    protected.push(PathBuf::from("/Users/kuse/Projects/magpie-rs/.breezell"));
+    for live in protected {
+        let live = live.canonicalize().unwrap_or(live);
+        if resolved == live || resolved.starts_with(&live) {
+            return Err(format!(
+                "refusing protected live path: {}",
+                resolved.display()
+            ));
+        }
+    }
+    Ok(resolved)
+}
+
+/// Assert that a cutover/rollback rehearsal target is confined to `sandbox_root`
+/// and never touches protected live resources.
+pub fn assert_inside_sandbox(sandbox_root: &Path, target: &Path) -> Result<(), String> {
+    let sandbox = assert_isolated_path(sandbox_root)?;
+    let resolved = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    if !resolved.starts_with(&sandbox) {
+        return Err(format!(
+            "target {} escapes sandbox {}",
+            resolved.display(),
+            sandbox.display()
+        ));
+    }
+    Ok(())
 }
 
 /// `magpie-rs serve`: run the gateway until SIGINT/SIGTERM.

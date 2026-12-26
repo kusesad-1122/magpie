@@ -389,6 +389,59 @@ pub fn config_diff_against_backup(
     Ok(diffs)
 }
 
+/// Rehearse an atomic cutover or rollback swap confined to `sandbox_root`.
+///
+/// This is the cutover primitive for sandbox rehearsal: renames `config_dir`
+/// to `<config_dir>.pending`, moves `new_config` into place, and rolls back on
+/// failure. Refuses any path outside `sandbox_root` or pointing at protected
+/// live resources. With `dry_run`, validates inputs and returns without IO.
+pub fn rehearse_steady_swap(
+    sandbox_root: &Path,
+    config_dir: &Path,
+    new_config: &Path,
+    dry_run: bool,
+) -> Result<SwapReport, LifecycleError> {
+    use crate::phase1::assert_inside_sandbox;
+    assert_inside_sandbox(sandbox_root, config_dir).map_err(LifecycleError::Backup)?;
+    assert_inside_sandbox(sandbox_root, new_config).map_err(LifecycleError::Backup)?;
+    if !new_config.exists() {
+        return Err(LifecycleError::Backup(format!(
+            "staging directory does not exist: {}",
+            new_config.display()
+        )));
+    }
+    if dry_run {
+        return Ok(SwapReport {
+            dry_run: true,
+            from: config_dir.display().to_string(),
+            to: new_config.display().to_string(),
+            rolled_back: false,
+        });
+    }
+    let result = steady_swap(config_dir, new_config);
+    let rolled_back = result.is_err() && !config_dir.exists();
+    result?;
+    Ok(SwapReport {
+        dry_run: false,
+        from: config_dir.display().to_string(),
+        to: new_config.display().to_string(),
+        rolled_back,
+    })
+}
+
+/// Outcome of a confined cutover/rollback rehearsal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwapReport {
+    /// Whether only validation was performed.
+    pub dry_run: bool,
+    /// Current directory.
+    pub from: String,
+    /// Staged replacement directory.
+    pub to: String,
+    /// Whether the original directory had to be restored after failure.
+    pub rolled_back: bool,
+}
+
 /// Atomic config swap: write `new_config` to a temporary directory and
 /// `rename` it into place so readers never observe a partial tree.
 pub fn steady_swap(config_dir: &Path, new_config: &Path) -> Result<(), LifecycleError> {

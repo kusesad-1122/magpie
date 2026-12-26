@@ -3,9 +3,8 @@
 
 use std::io::{self, IsTerminal};
 use std::path::Path;
-use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -148,13 +147,50 @@ fn event_loop(
     addr: &str,
     running: bool,
 ) -> Result<(), TuiError> {
+    let mut stdin = io::stdin();
     loop {
         terminal.draw(|frame| draw(frame, state))?;
-        if !event::poll(Duration::from_millis(150))? {
-            continue;
+        // In raw mode normal keys arrive as single bytes on stdin. Reading
+        // stdin directly avoids crossterm's /dev/tty event source, which does
+        // not receive keys when stdin/stdout are attached to a PTY on macOS.
+        let mut byte = [0u8; 1];
+        match io::Read::read(&mut stdin, &mut byte) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(TuiError::Io(error)),
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match byte[0] {
+            b'q' => KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            b'\t' => KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            b'\r' | b'\n' => KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            0x1b => {
+                let mut seq = [0u8; 2];
+                if io::Read::read(&mut stdin, &mut seq).unwrap_or(0) == 2 && seq[0] == b'[' {
+                    KeyEvent::new(
+                        match seq[1] {
+                            b'A' => KeyCode::Up,
+                            b'B' => KeyCode::Down,
+                            b'C' => KeyCode::Right,
+                            b'D' => KeyCode::Left,
+                            b'Z' => KeyCode::BackTab,
+                            _ => KeyCode::Esc,
+                        },
+                        KeyModifiers::NONE,
+                    )
+                } else {
+                    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+                }
+            }
+            0x7f | 0x08 => KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+            0x03 => KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            0x0b => KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            b => KeyEvent {
+                code: KeyCode::Char(b as char),
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            },
         };
         if key.kind != KeyEventKind::Press {
             continue;

@@ -58,6 +58,20 @@ pub enum GitError {
     /// `git rev-parse HEAD` returned no commit id (for example an empty repo).
     #[error("repository has no HEAD commit")]
     EmptyHead,
+    /// HEAD or branch does not match the approved base commit and rewrite branch.
+    #[error(
+        "base commit mismatch: expected branch {expected_branch} @ {expected_sha}, got {actual_branch} @ {actual_sha}"
+    )]
+    BaseMismatch {
+        /// Approved commit SHA.
+        expected_sha: String,
+        /// Approved branch name.
+        expected_branch: String,
+        /// Observed branch name.
+        actual_branch: String,
+        /// Observed commit SHA.
+        actual_sha: String,
+    },
 }
 
 fn run_git(repo: &Path, args: &[&str], label: &'static str) -> Result<String, GitError> {
@@ -132,6 +146,29 @@ pub fn verify_repo_state(repo: &Path) -> Result<RepoState, GitError> {
         head,
         remotes,
     })
+}
+
+/// Verify the repository HEAD matches the approved base commit on the rewrite branch.
+///
+/// Reads branch and HEAD via [`verify_repo_state`] and fails with
+/// [`GitError::BaseMismatch`] unless both match exactly.
+pub fn verify_base_commit(
+    repo_root: &Path,
+    expected_sha: &str,
+    expected_branch: &str,
+) -> Result<(), GitError> {
+    let state = verify_repo_state(repo_root)?;
+    let actual_branch = state.branch.clone().unwrap_or_default();
+    if state.head == expected_sha && actual_branch == expected_branch {
+        Ok(())
+    } else {
+        Err(GitError::BaseMismatch {
+            expected_sha: expected_sha.to_string(),
+            expected_branch: expected_branch.to_string(),
+            actual_branch,
+            actual_sha: state.head,
+        })
+    }
 }
 
 #[cfg(test)]
