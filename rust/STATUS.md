@@ -1,9 +1,9 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 6 UI 1:1 像素复刻整改完成（本地门禁与像素校准全绿，待提交后 CI 回填；现役切换待用户明确批准）**
+> 最后更新：2026-12-26 · 当前阶段：**Phase 6 UI 1:1 像素复刻整改完成（CI run `51966911812` success；现役切换待用户明确批准）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
-## Phase 6 交付清单（本地门禁全绿，待提交后 CI 回填）
+## Phase 6 交付清单（CI run `51966911812` success，commit `a61c11141`）
 
 - [x] 原版参考图：方式 A 无头 Chrome + 合成 mock（不连 3425/真实配置），`scratch/phase6_ref/` 26 张 1180×760（Light/Dark × 12 视图 + settings）
 - [x] 侧边栏 Quiet Surface：212px `var(--bg)` + 右侧 1px 线、无四边框；顶部 `#bird` SVG；12 个 `nav-ic` SVG 替换 Unicode 符号；30px 无框导航行（hover `--pill`、选中 `--card`+石墨 `--mark`）；分组 11px/1.4、统一 14px 顶距，Insights 移至 Usage 前，Skydive 默认隐藏；底部 `.side-foot` 设置行（齿轮）+ `.side-gw` 网关行（7px 点）+ 设置展开子导航
@@ -13,7 +13,8 @@
 - [x] 像素校准：`pixel_align.rs` + `scratch/check_ui_align.py` 两轮迭代，18/18 导航墨迹带 `|Δy| ≤ 1.02px`、DeepSeek 自身居中 `|Δx| ≤ 0.79px`/`|Δy| ≤ 0.67px`，报告 `scratch/phase6_align_report.txt` 为 ALL PASS；并排对比 26 张 `scratch/phase6_compare/`
 - [x] 隔离内存回归：托盘 `top MEM 11M` / footprint `11 MB`、GUI `top MEM 33M` / footprint `33 MB`、VRAM delta 0、WebKit 0、release 二进制 13.55 MiB
 - [x] 本地门禁：`secret-scan` 140 files / 0 findings、`fmt`、`clippy -D warnings`、`cargo test --workspace --locked`（29 suites / 238 passed / 0 failed）、`wgpu` 空、零自有 `unsafe`、Go 基线 0 改动、文档重生成无 diff
-- [ ] CI run 与 Artifact 校验（提交后回填本节与 CI 表）
+- [x] CI run [`51966911812`](https://github.com/kusesad-1122/magpie/actions/runs/51966911812)（commit `a61c11141`）：**success**（16 步全绿）
+- [x] Artifact `MagpieRS-x86_64`：13,964,875 bytes，digest `sha256:59d6b7c07ca736af7df3682abacd80ac36a2d1e16a72ee76a3f69055aa15fd9e`；tar `d6880396012687ab7f687ba98fa62ee6a56de516bd5b517ee89b8361b910bacd`；dmg `6de3db607c7add4259c2e5b0d5b4d70591be57f73248ada2c3226cac7bccc85d`；`shasum -c` 两项 OK、`codesign` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、x86_64、raw 13.68 MiB、`phase: 5`
 
 ## Phase 5 交付清单（CI run `51935275623` success，commit `680bccea6`）
 
@@ -204,6 +205,7 @@
 | Phase 3 最终 HEAD 绿灯 | `70ad72b42375d0d73a88c14bd10762e8178fc20b` | ✅ success（12m29s） | https://github.com/kusesad-1122/magpie/actions/runs/51899877920 | Artifact 11,733,066 bytes，digest `sha256:68cdd683d619c89935a8d4e2b7f75734a24ba5faccd91c7cb252f4d4dee67cab`；tar `ad171ba6ed576f8175705d222ec7a98ec07e81612a72a19414618eeecfb32b39`；dmg `3b3db1a2b2875f21cab14035a0c5ab9a3d73398795e39d058e0313436cfef903`（`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK） |
 | Phase 4 全栈绿灯 | `24725ae8d` | ✅ success（21m28s） | https://github.com/kusesad-1122/magpie/actions/runs/51922774726 | Artifact 13,931,780 bytes，digest `sha256:3ebcd52689970134083595f8bae93298fae478f36821fcfcbf3048edf254efcf`；tar `2fbda190a668bdd378d9df6057eb2b7a016bb18b6a930d768b292112ef6fb068`；dmg `138263b5bba834b12b033559c965363aa1e062f27891c62af80860bb8db47b27`（`shasum -c` 两项 OK、`codesign` OK、`phase: 4`） |
 | Phase 5 最终绿灯 | `680bccea6` | ✅ success（13m30s） | https://github.com/kusesad-1122/magpie/actions/runs/51935275623 | Artifact 13,936,478 bytes，digest `sha256:9dd8e21bc0162683fdf5e5f86d234744e75bea969c7da848a4a59ff1d2aca83c`；tar `58a837330bfdf5d115cd08398a915b5dbc8eab985617f377eb33cb1fb8584451`；dmg `3c70f260f22e56a6adea7dc04b9a97efd60c609b7e08c9c6fd6e0936bc7de58e`（`shasum -c` 两项 OK、`codesign` OK、`phase: 5`） |
+| Phase 6 UI 复刻绿灯 | `a61c11141` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51966911812 | Artifact 13,964,875 bytes，digest `sha256:59d6b7c07ca736af7df3682abacd80ac36a2d1e16a72ee76a3f69055aa15fd9e`；tar `d6880396012687ab7f687ba98fa62ee6a56de516bd5b517ee89b8361b910bacd`；dmg `6de3db607c7add4259c2e5b0d5b4d70591be57f73248ada2c3226cac7bccc85d`（`shasum -c` 两项 OK、`codesign` OK、`phase: 5`） |
 
 > 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
 
