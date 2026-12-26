@@ -41,7 +41,7 @@ cargo tree -e features -p magpie-gui --manifest-path rust/Cargo.toml --locked | 
 
 | 项 | 结果 |
 |---|---|
-| 托盘 daemon（无窗口） | `ps RSS` 40.20 MiB；`top MEM` **11M**；窗口数 0；WebKit 子进程 0；SIGTERM 退出码 0，13425 端口释放 |
+| 托盘 daemon（无窗口） | `ps RSS` 40.20 MiB；`top MEM` **11M**；`footprint --pid <pid> --noCategories`：**Footprint 11 MB**（`phys_footprint: 11 MB`、`phys_footprint_peak: 11 MB`）；窗口数 0；WebKit 子进程 0；SIGTERM 退出码 0，13425 端口释放 |
 | 托盘 `vmmap -summary` 拆解 | `TOTAL 2.2G virtual / 670.6M resident / 11.4M dirty / 0K swapped`；`mapped file 230.5M virtual / 5448K resident / 0K dirty`（clean file-backed）；`MALLOC_ZONE Total 136.8M virtual / 4840K resident / 4840K dirty`。可见 `ps RSS` 约 40 MiB 主要来自 AppKit/dyld clean file-backed 映射，进程 private dirty 仅约 11.4M，与 `top MEM 11M` 一致；原始拆解见 `/tmp/phase4-test/logs/tray_vmmap_summary.txt`，零 `unsafe`、零外力 purge |
 | 桌面 GUI 窗口 | `top MEM` **35M**（稳定 6 次采样）；`ps RSS` 峰值 76.82 MiB；WebKit 子进程 0；`vram_before == vram_after == 430,440,448`（**VRAM delta 0**） |
 | 10 轮开关窗 + 10s 停留 | `closing` 标记 30、`dwell_complete` 出现、进程退出码 0；无窗口泄漏 |
