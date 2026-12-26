@@ -89,7 +89,7 @@ impl View {
         }
     }
 
-    /// Whether the view has its real Phase 1/2 backend wired.
+    /// Whether the view has its real Phase 1/2/4 backend wired.
     pub const fn has_live_backend(self) -> bool {
         matches!(
             self,
@@ -99,6 +99,11 @@ impl View {
                 | Self::Gateway
                 | Self::Plugins
                 | Self::Usage
+                | Self::Agents
+                | Self::Sessions
+                | Self::Library
+                | Self::Artifacts
+                | Self::Masking
         )
     }
 }
@@ -253,6 +258,147 @@ pub struct GatewaySnapshot {
     pub host_running: bool,
     /// Bun host RSS bytes.
     pub host_rss_bytes: u64,
+    /// Bounded recent routing trace rows (Phase 4, no payload text).
+    pub routing_traces: Vec<RoutingTraceRow>,
+}
+
+/// One agent status row for the Agents page (redacted: no secrets).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRow {
+    /// Agent label, e.g. `Claude Code`.
+    pub label: String,
+    /// Config path relative to the isolated root.
+    pub config_path: String,
+    /// Discovery state: `configured`, `not-configured`, `missing`, `invalid`.
+    pub state: String,
+    /// Whether it already points at the local gateway.
+    pub matches_gateway: bool,
+    /// Whether its environment variable is set in this process.
+    pub env_set: bool,
+}
+
+/// One session summary row for the Sessions page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    /// Stable session id.
+    pub id: String,
+    /// Agent or group folder.
+    pub agent: String,
+    /// Relative path under the session root.
+    pub path: String,
+    /// Sanitized first user message preview.
+    pub preview: String,
+    /// File size in bytes.
+    pub size_bytes: u64,
+    /// Last modified Unix milliseconds.
+    pub modified_ms: i64,
+    /// Parsed line count.
+    pub lines: usize,
+}
+
+/// One artifact document row for the Artifacts page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactRow {
+    /// Document path.
+    pub path: String,
+    /// Collection path.
+    pub coll: String,
+    /// Body length in bytes.
+    pub bytes: usize,
+    /// Version counter.
+    pub version: i64,
+    /// Last update Unix milliseconds.
+    pub updated: i64,
+}
+
+/// Usage aggregates for the Usage page (all read from SQLite).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageAggregate {
+    /// Total requests in the window.
+    pub requests: u64,
+    /// Total tokens.
+    pub tokens: u64,
+    /// Prompt tokens.
+    pub prompt_tokens: u64,
+    /// Completion tokens.
+    pub completion_tokens: u64,
+    /// Cached tokens.
+    pub cached_tokens: u64,
+    /// Estimated cost in USD.
+    pub cost_usd: f64,
+    /// Average latency in milliseconds.
+    pub avg_latency_ms: f64,
+    /// Error count.
+    pub errors: u64,
+    /// Per-day buckets: (day, tokens, requests).
+    pub buckets: Vec<(String, u64, u64)>,
+    /// Per-model rows: (model, requests, tokens, cost).
+    pub models: Vec<(String, u64, u64, f64)>,
+    /// Recent request rows (newest first, bounded).
+    pub recent: Vec<UsageRecentRow>,
+}
+
+/// One recent usage row (redacted: caller ids are kept as keys, never secrets).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageRecentRow {
+    /// Unix milliseconds.
+    pub ts_ms: i64,
+    /// Provider id, if known.
+    pub provider_id: Option<String>,
+    /// Model id.
+    pub model: Option<String>,
+    /// Wire protocol.
+    pub protocol: Option<String>,
+    /// Caller key id.
+    pub caller_key_id: Option<String>,
+    /// Prompt tokens.
+    pub prompt_tokens: u64,
+    /// Completion tokens.
+    pub completion_tokens: u64,
+    /// Total tokens.
+    pub total_tokens: u64,
+    /// Cost in USD.
+    pub cost_usd: f64,
+    /// HTTP status, if recorded.
+    pub status: Option<i64>,
+}
+
+/// Masking configuration summary shown on the Masking page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaskingSummary {
+    /// Whether secrets are masked.
+    pub secrets: bool,
+    /// Whether personal data is masked.
+    pub personal: bool,
+    /// Number of user words.
+    pub words: usize,
+    /// Number of enabled custom rules.
+    pub rules: usize,
+    /// Whether masking is disabled as a whole.
+    pub masking_off: bool,
+}
+
+/// One routing trace row shown on the Routing page (no payload text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutingTraceRow {
+    /// Request id.
+    pub request_id: String,
+    /// Unix milliseconds.
+    pub ts_ms: i64,
+    /// Requested model.
+    pub model: String,
+    /// Endpoint protocol label.
+    pub endpoint: String,
+    /// Candidate account that answered (or `none`).
+    pub account: String,
+    /// Provider id.
+    pub provider: String,
+    /// Final status, when completed.
+    pub status: Option<u16>,
+    /// Total tokens.
+    pub total_tokens: u64,
+    /// Whether a circuit breaker opened.
+    pub circuit_opened: bool,
 }
 
 /// Safe data snapshot consumed by every view.
@@ -284,6 +430,22 @@ pub struct DataSnapshot {
     pub memory: Option<MemorySample>,
     /// Non-secret load warnings.
     pub warnings: Vec<String>,
+    /// Agent discovery rows (Phase 4).
+    pub agents: Vec<AgentRow>,
+    /// Session summary rows (Phase 4).
+    pub sessions: Vec<SessionRow>,
+    /// Scanned skills (Phase 4).
+    pub skills: Vec<(String, String, String)>,
+    /// Scanned MCP servers (Phase 4, credentials redacted).
+    pub mcp_servers: Vec<(String, String, usize, bool)>,
+    /// Artifact document rows (Phase 4).
+    pub artifacts: Vec<ArtifactRow>,
+    /// SQLite usage aggregates (Phase 4).
+    pub usage: UsageAggregate,
+    /// Masking configuration summary (Phase 4).
+    pub masking: MaskingSummary,
+    /// Bounded routing trace rows (Phase 4).
+    pub routing_traces: Vec<RoutingTraceRow>,
 }
 
 /// Editable provider fields. The API key is deliberately omitted from
@@ -467,6 +629,11 @@ pub fn load_data_snapshot(
         });
     let (usage_rows, artifact_docs, artifact_bytes) = database_counts(&config_dir.join("usage.db"));
     let memory = sample_current_process().ok();
+    let (agents, sessions, skills, mcp_servers) = load_agent_data(config_dir);
+    let artifacts = artifact_rows(&config_dir.join("usage.db"));
+    let usage = load_usage_aggregate(&config_dir.join("usage.db"));
+    let masking = load_masking_summary(&config_dir.join("settings.json"));
+    let routing_traces = routing_trace_rows(&runtime.gateway);
     DataSnapshot {
         config_dir: config_dir.display().to_string(),
         settings,
@@ -481,6 +648,14 @@ pub fn load_data_snapshot(
         artifact_bytes,
         memory,
         warnings,
+        agents,
+        sessions,
+        skills,
+        mcp_servers,
+        artifacts,
+        usage,
+        masking,
+        routing_traces,
     }
 }
 
@@ -573,6 +748,194 @@ fn library_counts(library: &LibraryConfig) -> BTreeMap<String, usize> {
         library.rules.as_ref().map_or(0, Vec::len),
     );
     counts
+}
+
+/// Agent discovery + session scanning + skill/MCP listing from the isolated root.
+type AgentData = (
+    Vec<AgentRow>,
+    Vec<SessionRow>,
+    Vec<(String, String, String)>,
+    Vec<(String, String, usize, bool)>,
+);
+
+fn load_agent_data(config_dir: &Path) -> AgentData {
+    let root = config_dir.join("agent-root");
+    let base_url = format!("http://127.0.0.1:{}", 13425);
+    let mut agents = Vec::new();
+    if let Ok(statuses) = magpie_agent::discover(&root, &base_url) {
+        for status in statuses {
+            agents.push(AgentRow {
+                label: status.label,
+                config_path: status.config_path,
+                state: status.state,
+                matches_gateway: status.matches_gateway,
+                env_set: status.env_set,
+            });
+        }
+    }
+    let sessions_root = root.join("sessions");
+    let sessions = magpie_agent::scan_sessions(&sessions_root, None, "")
+        .into_iter()
+        .map(|item| SessionRow {
+            id: item.id,
+            agent: item.agent,
+            path: item.path,
+            preview: item.preview,
+            size_bytes: item.size_bytes,
+            modified_ms: item.modified_ms,
+            lines: item.lines,
+        })
+        .collect();
+    let skills_dirs = [config_dir.join("library/skills"), config_dir.join("skills")];
+    let mut skills: Vec<(String, String, String)> = Vec::new();
+    for dir in skills_dirs.iter() {
+        for entry in magpie_agent::scan_skills(dir) {
+            skills.push((entry.name, entry.description, entry.path));
+        }
+    }
+    let mut mcp_servers = Vec::new();
+    for file in [config_dir.join("library.json"), config_dir.join("mcp.json")] {
+        if let Ok(servers) = magpie_agent::scan_mcp_file(&file) {
+            for server in servers {
+                mcp_servers.push((
+                    server.name,
+                    server.command,
+                    server.arg_count,
+                    server.has_env,
+                ));
+            }
+        }
+    }
+    (agents, sessions, skills, mcp_servers)
+}
+
+fn artifact_rows(db_path: &Path) -> Vec<ArtifactRow> {
+    if !db_path.exists() {
+        return Vec::new();
+    }
+    let Ok(database) = Database::open(db_path) else {
+        return Vec::new();
+    };
+    let Ok(mut statement) = database.conn().prepare(
+        "SELECT path, coll, length(body), version, updated FROM docs ORDER BY updated DESC, path LIMIT 200",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok(ArtifactRow {
+            path: row.get(0)?,
+            coll: row.get(1)?,
+            bytes: row.get::<_, i64>(2)?.max(0) as usize,
+            version: row.get(3)?,
+            updated: row.get(4)?,
+        })
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
+fn load_usage_aggregate(db_path: &Path) -> UsageAggregate {
+    let mut aggregate = UsageAggregate::default();
+    if !db_path.exists() {
+        return aggregate;
+    }
+    let Ok(database) = Database::open(db_path) else {
+        return aggregate;
+    };
+    let conn = database.conn();
+    if let Ok(mut statement) = conn.prepare(
+        "SELECT COALESCE(COUNT(*),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0),
+                COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(cost_usd),0),
+                COALESCE(AVG(latency_ms),0), COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0)
+         FROM usage_records",
+    ) && let Ok(mut rows) = statement.query([]) && let Ok(Some(row)) = rows.next() {
+        aggregate.requests = row.get::<_, i64>(0).unwrap_or(0).max(0) as u64;
+        aggregate.prompt_tokens = row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+        aggregate.completion_tokens = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+        aggregate.cached_tokens = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+        aggregate.tokens = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
+        aggregate.cost_usd = row.get::<_, f64>(5).unwrap_or(0.0);
+        aggregate.avg_latency_ms = row.get::<_, f64>(6).unwrap_or(0.0);
+        aggregate.errors = row.get::<_, i64>(7).unwrap_or(0).max(0) as u64;
+    }
+    if let Ok(mut statement) = conn.prepare(
+        "SELECT date(ts_ms / 1000, 'unixepoch') AS day, COALESCE(SUM(total_tokens),0) AS tokens, COUNT(*) AS requests
+         FROM usage_records GROUP BY day ORDER BY day LIMIT 120",
+    ) && let Ok(mut rows) = statement.query([]) {
+        while let Ok(Some(row)) = rows.next() {
+            let day = row.get::<_, Option<String>>(0).unwrap_or_default().unwrap_or_default();
+            let tokens = row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+            let requests = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+            aggregate.buckets.push((day, tokens, requests));
+        }
+    }
+    if let Ok(mut statement) = conn.prepare(
+        "SELECT COALESCE(model, 'unknown') AS model, COUNT(*), COALESCE(SUM(total_tokens),0) AS tokens, COALESCE(SUM(cost_usd),0) AS cost
+         FROM usage_records GROUP BY model ORDER BY tokens DESC LIMIT 50",
+    ) && let Ok(mut rows) = statement.query([]) {
+        while let Ok(Some(row)) = rows.next() {
+            let model = row.get::<_, String>(0).unwrap_or_default();
+            let requests = row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+            let tokens = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+            let cost = row.get::<_, f64>(3).unwrap_or(0.0);
+            aggregate.models.push((model, requests, tokens, cost));
+        }
+    }
+    if let Ok(mut statement) = conn.prepare(
+        "SELECT ts_ms, provider_id, model, protocol, caller_key_id, prompt_tokens, completion_tokens, total_tokens, cost_usd, status
+         FROM usage_records ORDER BY ts_ms DESC LIMIT 25",
+    ) && let Ok(mut rows) = statement.query([]) {
+        while let Ok(Some(row)) = rows.next() {
+            aggregate.recent.push(UsageRecentRow {
+                ts_ms: row.get(0).unwrap_or(0),
+                provider_id: row.get(1).unwrap_or_default(),
+                model: row.get(2).unwrap_or_default(),
+                protocol: row.get(3).unwrap_or_default(),
+                caller_key_id: row.get(4).unwrap_or_default(),
+                prompt_tokens: row.get::<_, i64>(5).unwrap_or(0).max(0) as u64,
+                completion_tokens: row.get::<_, i64>(6).unwrap_or(0).max(0) as u64,
+                total_tokens: row.get::<_, i64>(7).unwrap_or(0).max(0) as u64,
+                cost_usd: row.get(8).unwrap_or(0.0),
+                status: row.get(9).unwrap_or_default(),
+            });
+        }
+    }
+    aggregate
+}
+
+fn load_masking_summary(settings_path: &Path) -> MaskingSummary {
+    let Ok(settings) = load_settings(settings_path) else {
+        return MaskingSummary {
+            secrets: false,
+            personal: false,
+            words: 0,
+            rules: 0,
+            masking_off: false,
+        };
+    };
+    let rules = settings
+        .redact_rules
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|rule| {
+            rule.regex
+                .as_deref()
+                .is_some_and(|pattern| !pattern.is_empty())
+        })
+        .count();
+    MaskingSummary {
+        secrets: settings.redact.unwrap_or(false),
+        personal: settings.redact_personal.unwrap_or(false),
+        words: settings.redact_words.as_deref().unwrap_or_default().len(),
+        rules,
+        masking_off: settings.masking_off.unwrap_or(false),
+    }
+}
+
+fn routing_trace_rows(gateway: &GatewaySnapshot) -> Vec<RoutingTraceRow> {
+    gateway.routing_traces.clone()
 }
 
 fn database_counts(path: &Path) -> (i64, i64, i64) {
@@ -714,6 +1077,77 @@ pub fn save_provider_draft(config_dir: &Path, draft: &ProviderDraft) -> Result<(
     }
     save_providers(&path, &document)
         .map_err(|error| format!("failed to save providers.json: {error}"))
+}
+
+/// Wire an agent to the isolated gateway URL (always rooted in `<config>/agent-root`).
+pub fn wire_agent_in_isolated_root(
+    config_dir: &Path,
+    label: &str,
+    base_url: &str,
+    dry_run: bool,
+) -> Result<String, String> {
+    let root = config_dir.join("agent-root");
+    let agent = magpie_agent::AgentKind::ALL
+        .into_iter()
+        .find(|kind| kind.label() == label)
+        .ok_or_else(|| format!("unknown agent label: {label}"))?;
+    let plan =
+        magpie_agent::plan_wiring(&root, agent, base_url).map_err(|error| error.to_string())?;
+    let outcome =
+        magpie_agent::apply_wiring(&root, &plan, dry_run).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "{} {} -> {} (dry_run={}, changed={}, backup={})",
+        agent.label(),
+        outcome.path,
+        if dry_run { "planned" } else { "wired" },
+        outcome.dry_run,
+        outcome.changed,
+        outcome.backup_path.unwrap_or_else(|| "none".to_string())
+    ))
+}
+
+/// Toggle a masking setting (`secrets` or `personal`) in `settings.json`.
+pub fn set_masking_flag(
+    config_dir: &Path,
+    system_locale: &str,
+    flag: &str,
+    enabled: bool,
+) -> Result<SettingsView, String> {
+    persist_settings(config_dir, system_locale, |settings| match flag {
+        "secrets" => settings.redact = Some(enabled),
+        "personal" => settings.redact_personal = Some(enabled),
+        _ => {}
+    })
+}
+
+/// Export recent SQLite usage rows to `<config>/exports/usage.csv`.
+pub fn export_usage_csv_to_file(
+    config_dir: &Path,
+    usage: &UsageAggregate,
+) -> Result<String, String> {
+    let out_dir = config_dir.join("exports");
+    std::fs::create_dir_all(&out_dir).map_err(|error| error.to_string())?;
+    let path = out_dir.join("usage.csv");
+    let mut csv = String::from(
+        "ts_ms,provider_id,model,protocol,prompt_tokens,completion_tokens,total_tokens,cost_usd,status\n",
+    );
+    for row in &usage.recent {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{:.6},{}\n",
+            row.ts_ms,
+            row.provider_id.as_deref().unwrap_or(""),
+            row.model.as_deref().unwrap_or(""),
+            row.protocol.as_deref().unwrap_or(""),
+            row.prompt_tokens,
+            row.completion_tokens,
+            row.total_tokens,
+            row.cost_usd,
+            row.status.map_or_else(String::new, |s| s.to_string())
+        ));
+    }
+    magpie_storage::write_atomic_private(&path, csv.as_bytes())
+        .map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
 }
 
 /// Enable or disable one provider while retaining all other fields.
@@ -863,7 +1297,7 @@ impl RuntimeController {
         let worker = std::thread::Builder::new()
             .name("magpie-gateway-runtime".to_string())
             .spawn(move || run_runtime_worker(config_dir, receiver, worker_shared))
-            .expect("spawn gateway runtime thread");
+            .ok();
         let defaults = Arc::new(Mutex::new(RuntimeDefaults {
             host,
             port,
@@ -872,7 +1306,7 @@ impl RuntimeController {
         Self {
             commands,
             shared,
-            worker: Some(worker),
+            worker,
             defaults,
         }
     }
@@ -955,6 +1389,21 @@ impl RuntimeController {
             gateway.requests = ledger.requests;
             gateway.tokens = ledger.used_tokens;
             gateway.cost_usd = ledger.cost_usd;
+            gateway.routing_traces = state
+                .recent_traces()
+                .into_iter()
+                .map(|trace| RoutingTraceRow {
+                    request_id: trace.request_id,
+                    ts_ms: trace.ts_ms,
+                    model: trace.model,
+                    endpoint: trace.endpoint,
+                    account: trace.account,
+                    provider: trace.provider,
+                    status: trace.status,
+                    total_tokens: trace.total_tokens,
+                    circuit_opened: trace.circuit_opened,
+                })
+                .collect();
         }
         if let Some(host) = host {
             let metrics = host.metrics();

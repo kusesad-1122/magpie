@@ -16,6 +16,13 @@ clap = { workspace = true }
 magpie-core = { path = "../magpie-core" }
 magpie-gateway = { path = "../magpie-gateway" }
 magpie-plugin-bun = { path = "../magpie-plugin-bun" }
+magpie-sync = { path = "../magpie-sync" }
+magpie-tui = { path = "../magpie-tui" }
+magpie-web = { path = "../magpie-web" }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
 magpie-gui = { path = "../magpie-gui" }
 magpie-storage = { path = "../magpie-storage" }
 serde_json = { workspace = true }

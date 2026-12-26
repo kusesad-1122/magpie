@@ -7,5 +7,14 @@ license.workspace = true
 repository.workspace = true
 description = "ratatui + crossterm terminal UI for MagpieRS (Phase 4)"
 
+[dependencies]
+crossterm = { workspace = true }
+magpie-core = { path = "../magpie-core" }
+magpie-storage = { path = "../magpie-storage" }
+ratatui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
 [lints]
 workspace = true

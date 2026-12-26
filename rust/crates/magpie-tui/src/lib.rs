@@ -1,50 +1,18 @@
 //! Terminal UI for MagpieRS (Phase 4).
 //!
 //! Recreates the upstream Bubble Tea screens and key bindings with `ratatui`
-//! and `crossterm`. Phase 0 pins the screen list only.
+//! and `crossterm`: status overview, providers, routing groups, usage and
+//! gateway logs. Every rendered string passes through [`termsafe`].
 
-/// Top-level TUI screens mirroring the upstream Bubble Tea app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Screen {
-    /// Overview and gateway status.
-    Overview,
-    /// Provider accounts and routing.
-    Providers,
-    /// Usage and quota statistics.
-    Usage,
-    /// Settings editor.
-    Settings,
-}
+pub mod app;
+pub mod render;
+pub mod run;
+pub mod termsafe;
 
-impl Screen {
-    /// Every top-level screen in navigation order.
-    pub const ALL: [Screen; 4] = [
-        Screen::Overview,
-        Screen::Providers,
-        Screen::Usage,
-        Screen::Settings,
-    ];
-
-    /// Display title of the screen.
-    pub fn title(self) -> &'static str {
-        match self {
-            Screen::Overview => "Overview",
-            Screen::Providers => "Providers",
-            Screen::Usage => "Usage",
-            Screen::Settings => "Settings",
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn screens_have_titles() {
-        assert_eq!(Screen::ALL.len(), 4);
-        for screen in Screen::ALL {
-            assert!(!screen.title().is_empty());
-        }
-    }
-}
+pub use app::{
+    GroupItem, LogLine, ProviderItem, Screen, TuiAction, TuiData, TuiState, UsageBucket,
+    UsageSummary, persist_provider_toggle,
+};
+pub use render::{buffer_text, draw};
+pub use run::{TuiError, load_data, run, usage_summary_from_db};
+pub use termsafe::{sanitize, sanitize_line};

@@ -102,3 +102,12 @@
   - `MagpieRS-x86_64.tar.gz`：`84ed61d9a2b8a880906d19c0fe8aa3ecbfe2f12c7d426ca3c934fa8c95970820`
   - `MagpieRS-x86_64.dmg`：`8be20a966d0fe4ea081d591e0a1d62060e7f89dd0701ce989719f57ee746c6b9`
 - Artifact `codesign --verify --deep --strict`、`file`（Mach-O 64-bit x86_64）、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、`magpie-rs version`（`renderer: iced/tiny-skia` / `phase: 3`）全部通过。
+
+### Phase 3 最终 HEAD CI（Phase 4 施工前回填）
+
+- 绿灯：GitHub Actions run [`51899877920`](https://github.com/kusesad-1122/magpie/actions/runs/51899877920)，commit `70ad72b42375d0d73a88c14bd10762e8178fc20b`，**success**（12m29s，`gate + package (macos-26-intel x86_64)` 全部步骤通过）。
+- Artifact `MagpieRS-x86_64`：11,733,066 bytes；GitHub digest `sha256:68cdd683d619c89935a8d4e2b7f75734a24ba5faccd91c7cb252f4d4dee67cab`。
+- 下载目录 `/tmp/phase3-final-artifact-51899877920/` 本地复核 `shasum -a 256 -c SHA256SUMS` 两项 OK：
+  - `MagpieRS-x86_64.tar.gz`：`ad171ba6ed576f8175705d222ec7a98ec07e81612a72a19414618eeecfb32b39`
+  - `MagpieRS-x86_64.dmg`：`3b3db1a2b2875f21cab14035a0c5ab9a3d73398795e39d058e0313436cfef903`
+- Artifact 校验：`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、原始二进制 `11,210,360` bytes（`10.69 MiB`）、签名版 `11,316,224` bytes（`10.79 MiB`）、`magpie-rs version` 报 `renderer: iced/tiny-skia` / `phase: 3`。

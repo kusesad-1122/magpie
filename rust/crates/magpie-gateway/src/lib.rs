@@ -59,8 +59,8 @@ pub use plugin_hooks::{
 };
 pub use pool::{Account, AccountPool, BreakerConfig, CircuitBreaker, accounts_from_providers};
 pub use server::{
-    ClientEndpoint, GatewayState, build_router, convert_request, parse_retry_codes,
-    serve_with_shutdown,
+    ClientEndpoint, GatewayState, RoutingTrace, RoutingTraceBuffer, build_router, convert_request,
+    parse_retry_codes, serve_with_shutdown,
 };
 pub use sse::{SseEvent, SseParser, encode_data, encode_event};
 pub use upstream::{UpstreamClient, auth_headers, build_provider_request, upstream_url};

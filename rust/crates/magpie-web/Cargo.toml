@@ -7,5 +7,21 @@ license.workspace = true
 repository.workspace = true
 description = "Embedded Web UI and REST/WebSocket API for MagpieRS (Phase 4)"
 
+[dependencies]
+axum = { workspace = true }
+magpie-agent = { path = "../magpie-agent" }
+magpie-core = { path = "../magpie-core" }
+magpie-storage = { path = "../magpie-storage" }
+rust-embed = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
+
 [lints]
 workspace = true

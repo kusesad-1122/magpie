@@ -1,38 +1,37 @@
-//! Agent wiring, session management and privacy redaction (Phase 4).
+//! Agent wiring, session management, masking and artifact/library helpers
+//! (Phase 4).
 //!
-//! Covers Claude Code, Codex and Claude Desktop configuration wiring, session
-//! readers, PII redaction and MCP helper servers. Phase 0 only names the
-//! supported agents so downstream crates can refer to them.
+//! - [`masking`]: secret/PII/word/custom-rule masking with deterministic
+//!   placeholders and lossless restore.
+//! - [`agents`]: discovery and isolated config wiring for Claude Code, Codex
+//!   and Claude Desktop with `--dry-run` plans and `.bak` backups.
+//! - [`sessions`]: session folder scanning and bounded detail views.
+//! - [`library`]: `library.json` counts, `SKILL.md` scanning and MCP listing.
+//! - [`artifacts`]: SQLite `docs`/`totals` catalogue with path-traversal
+//!   guards and bounded export.
 
-use serde::{Deserialize, Serialize};
+pub mod agents;
+pub mod artifacts;
+pub mod library;
+pub mod masking;
+pub mod sessions;
+pub mod termsafe_lite;
 
-/// Agent applications that MagpieRS can wire to its local gateway.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AgentKind {
-    /// Anthropic Claude Code CLI.
-    ClaudeCode,
-    /// OpenAI Codex CLI.
-    Codex,
-    /// Anthropic Claude Desktop app.
-    ClaudeDesktop,
-}
-
-/// Every agent kind that must be supported in Phase 4.
-pub const SUPPORTED_AGENTS: &[AgentKind] = &[
-    AgentKind::ClaudeCode,
-    AgentKind::Codex,
-    AgentKind::ClaudeDesktop,
-];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn supported_agents_are_listed() {
-        assert_eq!(SUPPORTED_AGENTS.len(), 3);
-        let json = serde_json::to_string(&AgentKind::ClaudeCode).expect("serialize");
-        assert_eq!(json, "\"claude-code\"");
-    }
-}
+pub use agents::{
+    AgentError, AgentKind, AgentStatus, SUPPORTED_AGENTS, WireOutcome, WirePlan, apply_wiring,
+    discover, ensure_isolated_root, plan_wiring,
+};
+pub use artifacts::{
+    ArtifactBody, ArtifactError, ArtifactListing, ArtifactMeta, export_artifact,
+    is_safe_artifact_path, list_artifacts, read_artifact, sanitize_export_name,
+};
+pub use library::{
+    LibrarySnapshot, McpServer, SkillEntry, library_counts, load_snapshot, parse_frontmatter,
+    scan_mcp_file, scan_skills,
+};
+pub use masking::{
+    CustomRule, MaskError, MaskStats, MaskedText, MaskingConfig, MaskingEngine, mask_json_strings,
+    normalize_kind, placeholder_for, restore_json_strings,
+};
+pub use sessions::{SessionDetail, SessionMessage, SessionSummary, read_session, scan_sessions};
+pub use termsafe_lite::{sanitize, sanitize_line};

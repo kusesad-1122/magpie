@@ -50,10 +50,15 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "agent" => entry(
             "magpie-agent",
             "P4",
-            "PARTIAL(P3)",
-            "P3: Agents 页面布局/筛选/状态骨架；Agent 运行时与真实接线属 P4",
+            "PARTIAL(P4)",
+            "P4: 核心 Agent 发现/隔离接线 dry-run+.bak 回滚（Claude Code/Codex/Claude Desktop）与脱敏已交付；agy/air 等长尾客户端未覆盖",
         ),
-        "agentenv" => entry("magpie-agent", "P4", "TODO(P4)", "Agent 环境变量发现"),
+        "agentenv" => entry(
+            "magpie-agent",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: env 变量存在性发现（env_var/env_set）已接入 Agents 页",
+        ),
         "agentplug" => entry(
             "magpie-agent",
             "P4",
@@ -62,9 +67,9 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         ),
         "androiddns" => entry(
             "magpie-core",
-            "P1",
-            "TODO(P1)",
-            "Android 无 /etc/resolv.conf 的解析器适配（macOS 不启用）",
+            "P4",
+            "N/A (non-macOS)",
+            "非 macOS：Android 无 /etc/resolv.conf 的解析器适配",
         ),
         "appdir" => entry(
             "magpie-core",
@@ -79,19 +84,29 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "桌面应用日志写入文件与 stderr",
         ),
         "artifact" => entry(
-            "magpie-web",
+            "magpie-agent",
             "P4",
-            "PARTIAL(P3)",
-            "P3: Artifacts 页面布局与 SQLite docs/totals 计数；预览与文件服务属 P4",
+            "PARTIAL(P4)",
+            "P4: SQLite docs/totals 列表/预览/导出/分享/外链检测与路径穿越防护完成；在线分享发布流未接",
         ),
         "autostart" => entry(
             "magpie-app",
             "P4",
-            "TODO(P4)",
-            "登录自启动（托盘无窗口启动）",
+            "DONE(P4)",
+            "P4: launchd plist 生成、ProgramArguments/MAGPIE_CONFIG_DIR 保留与 plutil -lint（仅写临时目录）",
         ),
-        "awake" => entry("magpie-app", "P4", "TODO(P4)", "Agent 工作期间阻止系统休眠"),
-        "backup" => entry("magpie-storage", "P1", "TODO(P1)", "状态文件备份与恢复"),
+        "awake" => entry(
+            "magpie-app",
+            "P4",
+            "DONE(P4)",
+            "P4: 零 unsafe caffeinate -i -w 子进程拉起、释放与 Drop 回收（附生命周期单测）",
+        ),
+        "backup" => entry(
+            "magpie-app",
+            "P4",
+            "DONE(P4)",
+            "P4: 配置快照备份、SHA-256 校验、差异对比与原子恢复",
+        ),
         "bark" => entry("magpie-app", "P4", "TODO(P4)", "iOS Bark 推送通知"),
         "beat" => entry("magpie-core", "P1", "TODO(P1)", "周期任务对齐时钟节拍"),
         "bridgesid" => entry(
@@ -100,7 +115,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "TODO(P4)",
             "Claude 订阅桥会话 ID 识别",
         ),
-        "browserext" => entry("magpie-web", "P4", "TODO(P4)", "Magpie Browser 扩展桥接"),
+        "browserext" => entry(
+            "magpie-web",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: /api/browserext/ping 本地协议骨架（严格 Host/Origin/CSRF 与鉴权）；完整扩展消息桥未接",
+        ),
         "browsermcp" => entry("magpie-agent", "P4", "TODO(P4)", "浏览器 MCP stdio 服务器"),
         "budget" => entry(
             "magpie-gateway",
@@ -113,18 +133,28 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "ccswitchlink" => entry(
             "magpie-app",
             "P4",
-            "TODO(P4)",
-            "CC Switch ccswitch:// 链接交还",
+            "DONE(P4)",
+            "P4: magpie:// URL scheme 解析（拒绝 userinfo/控制字符/路径穿越）",
         ),
         "chatpush" => entry("magpie-app", "P4", "TODO(P4)", "Telegram/Discord 告警推送"),
-        "claudecode" => entry("magpie-agent", "P4", "TODO(P4)", "Claude Code 发现与下载"),
-        "claudelock" => entry(
+        "claudecode" => entry(
             "magpie-agent",
             "P4",
-            "TODO(P4)",
-            "Claude Code mkdir 文件锁兼容",
+            "PARTIAL(P4)",
+            "P4: Claude Code 配置发现与 settings.json 环境接线（隔离 root，dry-run/.bak）完成；自动下载未接",
         ),
-        "claudemem" => entry("magpie-agent", "P4", "TODO(P4)", "claude-mem 记忆读取"),
+        "claudelock" => entry(
+            "magpie-storage",
+            "P4",
+            "PARTIAL(P4)",
+            "文件锁原语（filelock）已交付；Claude mkdir 锁跨语言协议细节按文件锁等价实现",
+        ),
+        "claudemem" => entry(
+            "magpie-agent",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: 会话与记忆目录扫描/脱敏读取（sessions 模块）",
+        ),
         "claudeseal" => entry("magpie-gateway", "P1", "TODO(P1)", "Claude 签名思考块透传"),
         "claudetui" => entry("magpie-tui", "P4", "TODO(P4)", "Claude 终端 UI 集成"),
         "cli" => entry(
@@ -136,28 +166,38 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "clientapp" => entry(
             "magpie-agent",
             "P4",
-            "TODO(P4)",
-            "Claude Desktop 等客户端接入",
+            "PARTIAL(P4)",
+            "P4: 客户端应用配置路径解析与隔离根校验",
         ),
         "coderun" => entry("magpie-agent", "P4", "TODO(P4)", "编码 Agent 执行器"),
         "codexcat" => entry("magpie-gateway", "P1", "TODO(P1)", "Codex 模型目录与能力表"),
         "codexrelay" => entry("magpie-gateway", "P1", "TODO(P1)", "Codex 协议中继"),
         "codexsummary" => entry("magpie-gateway", "P1", "TODO(P1)", "Codex 会话压缩响应"),
         "conptypair" => entry(
-            "magpie-tui",
+            "magpie-core",
             "P4",
-            "TODO(P4)",
-            "Windows ConPTY 配对辅助（macOS 不启用）",
+            "N/A (non-macOS)",
+            "非 macOS：Windows 控制台字符宽度配对",
         ),
-        "daemon" => entry("magpie-app", "P4", "TODO(P4)", "launchd / systemd 用户服务"),
+        "daemon" => entry(
+            "magpie-app",
+            "P4",
+            "DONE(P4)",
+            "P4: 无窗口托盘 daemon（tray 子命令）与共享 GatewayRuntime 生命周期；launchd 受控拉起",
+        ),
         "davsync" => entry(
             "magpie-sync",
             "P4",
-            "TODO(P4)",
-            "WebDAV / S3 / GitHub 同步与冲突处理",
+            "PARTIAL(P4)",
+            "P4: WebDAV PUT/GET/PROPFIND/MKCOL、S3 SigV4 GET/PUT/LIST、GitHub REST 与哈希清单冲突同步（本地 mock 测试）；坚果云/Google Drive 等具体厂商特例未逐一适配",
         ),
         "dayzone" => entry("magpie-core", "P1", "TODO(P1)", "自定义日起点的时区"),
-        "desktopdir" => entry("magpie-agent", "P4", "TODO(P4)", "Claude Desktop 目录发现"),
+        "desktopdir" => entry(
+            "magpie-agent",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: Claude Desktop 配置相对路径（Library/Application Support/Claude）隔离解析",
+        ),
         "desktopiso" => entry(
             "magpie-agent",
             "P4",
@@ -179,9 +219,9 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         ),
         "fonts" => entry(
             "magpie-gui",
-            "P3",
-            "PARTIAL(P3)",
-            "系统字体栈/字体名校验/零字体载荷；CoreText 已安装字体枚举待补",
+            "P4",
+            "PARTIAL(P4)",
+            "系统字体校验与栈已完成；CoreText 全量已装字体枚举仍未接",
         ),
         "fx" => entry("magpie-core", "P1", "TODO(P1)", "美元/人民币汇率"),
         "gateway" => entry(
@@ -194,8 +234,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "ghtoken" => entry(
             "magpie-sync",
             "P4",
-            "TODO(P4)",
-            "GitHub REST API token 注入",
+            "PARTIAL(P4)",
+            "P4: GitHub token 环境变量注入与 Bearer 认证（不落盘）；多账号 token 轮换未接",
         ),
         "gitaddr" => entry("magpie-core", "P1", "TODO(P1)", "Git 地址 user 段解析"),
         "gitrepo" => entry(
@@ -262,16 +302,16 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "library" => entry(
             "magpie-agent",
             "P4",
-            "PARTIAL(P3)",
-            "P3: Library 页面布局/library.json 计数；技能、MCP 与安装同步属 P4",
+            "PARTIAL(P4)",
+            "P4: library.json 分类计数 + SKILL.md 扫描 + MCP 清单（敏感 env/URL 凭据不落 UI）已交付；双向写回未做",
         ),
         "libshare" => entry("magpie-agent", "P4", "TODO(P4)", "Library 共享条目"),
         "mailbox" => entry("magpie-agent", "P4", "TODO(P4)", "本机 Agent 间消息通道"),
         "masking" => entry(
             "magpie-agent",
             "P4",
-            "PARTIAL(P3)",
-            "P3: Masking 页面布局/教程/空状态；脱敏规则引擎与命中记录属 P4",
+            "PARTIAL(P4)",
+            "P4: 密钥/邮箱/手机号/自定义正则脱敏+确定性占位符无损还原已接入网关并单测；本地语义模型分类与图片打码未接",
         ),
         "maskrec" => entry("magpie-agent", "P4", "TODO(P4)", "脱敏命中记录"),
         "mcpauth" => entry("magpie-agent", "P4", "TODO(P4)", "远程 MCP OAuth 登录"),
@@ -359,7 +399,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "PARTIAL(P3)",
             "ps/top/footprint 解析与实时 RSS 采样已测；Go 运行时按包 heap breakdown 无安全等价 API",
         ),
-        "redact" => entry("magpie-agent", "P4", "TODO(P4)", "请求/响应隐私脱敏"),
+        "redact" => entry(
+            "magpie-agent",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: 确定性占位符脱敏与响应还原引擎（roundtrip 与误伤边界单测）；zhdict/bip39 全量词库和 shape/NN 分类器未移植",
+        ),
         "rosetta" => entry("magpie-core", "P1", "TODO(P1)", "Rosetta 运行判定"),
         "routes" => entry(
             "magpie-gateway",
@@ -370,8 +415,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "sessions" => entry(
             "magpie-agent",
             "P4",
-            "PARTIAL(P3)",
-            "P3: Sessions 页面布局/搜索筛选/授权空状态；会话索引与回收站属 P4",
+            "PARTIAL(P4)",
+            "P4: 隔离目录会话检索、过滤、预览与详情（防路径穿越）已接 GUI；回收站恢复未做",
         ),
         "settings" => entry(
             "magpie-core",
@@ -382,8 +427,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "settingsapi" => entry(
             "magpie-web",
             "P4",
-            "TODO(P4)",
-            "POST /api/settings 保存校验",
+            "DONE(P4)",
+            "P4: GET/POST /api/settings 无损保留 346+ 字段、未知字段与密钥，字段级 422 校验（tower 集成测试）",
         ),
         "settingsmcp" => entry(
             "magpie-agent",
@@ -391,15 +436,30 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "TODO(P4)",
             "settings MCP stdio 服务器",
         ),
-        "shortcut" => entry("magpie-app", "P4", "TODO(P4)", "Windows 开始菜单快捷方式"),
-        "signinpage" => entry("magpie-web", "P4", "TODO(P4)", "登录完成落地页"),
+        "shortcut" => entry(
+            "magpie-gui",
+            "P4",
+            "N/A (non-macOS)",
+            "非 macOS：Windows `.lnk` 快捷方式处理",
+        ),
+        "signinpage" => entry(
+            "magpie-web",
+            "P4",
+            "DONE(P4)",
+            "P4: 静态 sign-in 落地页（严格 CSP、no-referrer、X-Frame-Options DENY）",
+        ),
         "sigv4" => entry(
             "magpie-sync",
             "P4",
-            "TODO(P4)",
-            "AWS Signature Version 4 签名",
+            "DONE(P4)",
+            "P4: AWS SigV4 手写签名（官方 SigV4 测试套件 + S3 文档 + Bedrock 向量 18 例全过）",
         ),
-        "skillscan" => entry("magpie-agent", "P4", "TODO(P4)", "技能扫描"),
+        "skillscan" => entry(
+            "magpie-agent",
+            "P4",
+            "DONE(P4)",
+            "P4: SKILL.md 递归扫描、frontmatter name/description 解析与分组，附单测",
+        ),
         "skydive" => entry(
             "magpie-gui",
             "P3",
@@ -416,24 +476,44 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "stall" => entry("magpie-core", "P1", "TODO(P1)", "下载停滞检测"),
         "stats" => entry("magpie-gateway", "P1", "TODO(P1)", "网关统计聚合"),
         "steady" => entry(
-            "magpie-storage",
-            "P1",
-            "TODO(P1)",
-            "被并发替换文件的稳定读取/替换",
+            "magpie-app",
+            "P4",
+            "DONE(P4)",
+            "P4: 原子换目录/原子写文件与并发读一致性单测（不伪造线上稳态切换）",
         ),
-        "termsafe" => entry("magpie-tui", "P4", "TODO(P4)", "终端输出转义净化"),
+        "termsafe" => entry(
+            "magpie-tui",
+            "P4",
+            "DONE(P4)",
+            "P4: termsafe ANSI/CSI/OSC/C0/C1 终端注入净化（含 termfmt 单行折叠）与单测",
+        ),
         "testenv" => entry("magpie-core", "P1", "TODO(P1)", "测试环境隔离辅助"),
         "textlang" => entry("magpie-core", "P1", "TODO(P1)", "文本语言识别"),
         "tooldefaults" => entry("magpie-agent", "P4", "TODO(P4)", "MCP 工具默认参数"),
         "tui" => entry(
             "magpie-tui",
             "P4",
-            "TODO(P4)",
-            "Bubble Tea TUI 1:1 复刻（ratatui）",
+            "PARTIAL(P4)",
+            "P4: ratatui 0.30 + crossterm 0.29 状态总览/Providers/Groups/Usage/Logs 与快捷键，TestBackend 单测；Bubble Tea 全部二级弹窗未逐一复刻",
         ),
-        "tuidrive" => entry("magpie-tui", "P4", "TODO(P4)", "TUI 驱动与自动化"),
-        "tuihelper" => entry("magpie-tui", "P4", "TODO(P4)", "TUI helper 子进程"),
-        "tuitools" => entry("magpie-tui", "P4", "TODO(P4)", "TUI 工具面板"),
+        "tuidrive" => entry(
+            "magpie-tui",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: TuiState 纯状态机按键驱动（Tab/方向// 搜索/q/r/g）不依赖 TTY，附单测",
+        ),
+        "tuihelper" => entry(
+            "magpie-tui",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: 表格/卡片/标签辅助渲染组件",
+        ),
+        "tuitools" => entry(
+            "magpie-tui",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: 搜索过滤、行高亮、分页偏移、条形用量渲染工具函数",
+        ),
         "tune" => entry("magpie-core", "P4", "TODO(P4)", "基于使用记录的参数调优"),
         "uilang" => entry(
             "magpie-gui",
@@ -441,9 +521,24 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "DONE(P3)",
             "Pick/环境变量/AppleLanguages 解析与 zh/en 文案已测；其余支持语言的桌面译文归 GUI 后续补齐",
         ),
-        "uncpath" => entry("magpie-core", "P1", "TODO(P1)", "Windows UNC 路径防护"),
-        "uninstall" => entry("magpie-app", "P4", "TODO(P4)", "卸载流程"),
-        "update" => entry("magpie-app", "P4", "TODO(P4)", "自更新与增量更新"),
+        "uncpath" => entry(
+            "magpie-core",
+            "P4",
+            "N/A (non-macOS)",
+            "非 macOS：Windows UNC 路径处理",
+        ),
+        "uninstall" => entry(
+            "magpie-app",
+            "P4",
+            "DONE(P4)",
+            "P4: 卸载干跑计划输出（仅输出步骤，从不执行删除）",
+        ),
+        "update" => entry(
+            "magpie-app",
+            "P4",
+            "PARTIAL(P4)",
+            "P4: 更新契约与 SHA-256 校验、干跑计划（禁止在线自更新覆盖现役 App）；在线下载器刻意不启用",
+        ),
         "upstream" => entry("magpie-gateway", "P1", "TODO(P1)", "供应商状态页探测"),
         "urlmemo" => entry("magpie-core", "P1", "TODO(P1)", "URL 解析缓存"),
         "usage" => entry(
@@ -452,21 +547,31 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "PARTIAL(P1)",
             "TokenUsage 解析、SSE usage 统计与 SQLite 账本层已测；网关当前结算在内存 ledger，历史聚合/计费待补",
         ),
-        "usageapi" => entry("magpie-web", "P4", "TODO(P4)", "Usage 页面 API"),
+        "usageapi" => entry(
+            "magpie-web",
+            "P4",
+            "DONE(P4)",
+            "P4: GET /api/usage 基于 SQLite usage_records 聚合（24h/7d/30d/all + CSV 导出）",
+        ),
         "videoread" => entry("magpie-core", "P4", "TODO(P4)", "视频内容读取"),
         "webview2env" => entry(
-            "magpie-app",
+            "magpie-gui",
             "P4",
-            "TODO(P4)",
-            "旧 WebView2 环境变量兼容（macOS 不启用）",
+            "N/A (non-macOS)",
+            "非 macOS：Windows WebView2 环境检测；macOS 用原生 iced 不依赖 WebView2",
         ),
         "winarm" => entry(
             "magpie-core",
-            "P1",
-            "TODO(P1)",
-            "Windows on Arm x64 仿真判定",
+            "P4",
+            "N/A (non-macOS)",
+            "非 macOS：Windows ARM64 检测",
         ),
-        "wslrun" => entry("magpie-core", "P4", "TODO(P4)", "Windows 下调用 WSL 命令"),
+        "wslrun" => entry(
+            "magpie-core",
+            "P4",
+            "N/A (non-macOS)",
+            "非 macOS：WSL 进程启动器",
+        ),
         "zipzstd" => entry(
             "magpie-core",
             "P1",
@@ -578,6 +683,10 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let done_p3 = count_status("DONE(P3)");
     let partial_p3 = count_status("PARTIAL(P3)");
     let todo_p3 = count_status("TODO(P3)");
+    let done_p4 = count_status("DONE(P4)");
+    let partial_p4 = count_status("PARTIAL(P4)");
+    let todo_p4 = count_status("TODO(P4)");
+    let na_non_macos = count_status("N/A (non-macOS)");
     let later = top_dirs.len()
         - p0_top
         - done_p1
@@ -588,7 +697,11 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
         - todo_p2
         - done_p3
         - partial_p3
-        - todo_p3;
+        - todo_p3
+        - done_p4
+        - partial_p4
+        - todo_p4
+        - na_non_macos;
     let _ = writeln!(out, "| 状态 `P0`（Phase 0 基线已采集） | {p0_top} |");
     let _ = writeln!(
         out,
@@ -617,7 +730,20 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
         "| 状态 `PARTIAL(P3)`（Phase 3 已交付 UI/部分实现，缺口见备注） | {partial_p3} |"
     );
     let _ = writeln!(out, "| 状态 `TODO(P3)`（Phase 3 待实现） | {todo_p3} |");
-    let _ = writeln!(out, "| 状态 `TODO(P3–P4)`（后续阶段待实现） | {later} |\n");
+    let _ = writeln!(
+        out,
+        "| 状态 `DONE(P4)`（Phase 4 已实现且有测试覆盖） | {done_p4} |"
+    );
+    let _ = writeln!(
+        out,
+        "| 状态 `PARTIAL(P4)`（Phase 4 部分实现，缺口见备注） | {partial_p4} |"
+    );
+    let _ = writeln!(out, "| 状态 `TODO(P4)`（Phase 4 待实现） | {todo_p4} |");
+    let _ = writeln!(
+        out,
+        "| 状态 `N/A (non-macOS)`（非 macOS 专属平台裁剪） | {na_non_macos} |"
+    );
+    let _ = writeln!(out, "| 未归入上述桶的剩余包 | {later} |\n");
 
     let _ = writeln!(out, "### 状态图例\n");
     let _ = writeln!(
@@ -642,7 +768,15 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
     );
     let _ = writeln!(
         out,
-        "- `TODO(P1)` / `TODO(P2)` / `TODO(P3)` / `TODO(P4)`：规划在对应 Phase 实现，尚未开始。\n"
+        "- `DONE(P4)` / `PARTIAL(P4)` / `TODO(P4)`：Phase 4 TUI / Web / Agent / 脱敏 / 同步 / macOS 生命周期状态，见备注。\n"
+    );
+    let _ = writeln!(
+        out,
+        "- `N/A (non-macOS)`：非 macOS 平台专属包（Windows/WSL/Android/UNC/WebView2 等），按裁剪原则明确不引入。"
+    );
+    let _ = writeln!(
+        out,
+        "- `TODO(P1)` / `TODO(P2)` / `TODO(P3)`：规划在早期 Phase 完成但仍有剩余缺口的项。\n"
     );
 
     let _ = writeln!(out, "## 2. 阶段总览\n");

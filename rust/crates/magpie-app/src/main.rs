@@ -5,10 +5,12 @@
 //! and parity-matrix generation. Gateway, plugin host and UI lifecycle
 //! commands land in later phases.
 
+mod lifecycle;
 mod parity;
 mod phase1;
 mod phase2;
 mod phase3;
+mod phase4;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -188,6 +190,50 @@ enum Commands {
         #[arg(long, default_value_t = 13425)]
         port: u16,
     },
+    /// Interactive terminal UI (Phase 4).
+    Tui {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Gateway host shown in the overview.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Gateway port shown in the overview.
+        #[arg(long, default_value_t = 13425)]
+        port: u16,
+        /// Treat the gateway as running (disables the offline badge).
+        #[arg(long, default_value_t = false)]
+        running: bool,
+    },
+    /// Embedded Web UI and REST API (Phase 4).
+    Web {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Listen address, e.g. 127.0.0.1:13426.
+        #[arg(long, default_value = "127.0.0.1:13426")]
+        listen: String,
+    },
+    /// macOS lifecycle utilities (Phase 4): autostart plist, awake, backup, dry-run update/uninstall.
+    Lifecycle {
+        #[command(subcommand)]
+        command: LifecycleCommand,
+    },
+    /// Configuration sync over WebDAV / S3 / GitHub (Phase 4).
+    Sync {
+        /// Sync subcommand.
+        #[command(subcommand)]
+        command: SyncCommand,
+        /// Backend to use: webdav, s3 or github.
+        #[arg(long, default_value = "webdav")]
+        backend: String,
+        /// Plan only; never write remote or local files.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -229,6 +275,98 @@ enum PluginsCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum LifecycleCommand {
+    /// Build and `plutil -lint` a launchd plist in a temporary directory (never LaunchAgents).
+    Autostart {
+        /// Output directory (default: a new temporary directory).
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// Isolated config directory preserved in the plist.
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Program binary path written into ProgramArguments.
+        #[arg(long, default_value = "magpie-rs")]
+        program: String,
+    },
+    /// Hold the system awake with `caffeinate -i -w <pid>` for the given duration in seconds.
+    Awake {
+        /// Duration in seconds (capped at 60 for CLI invocations).
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+    },
+    /// Snapshot config files into a backup directory with SHA-256 manifest.
+    Backup {
+        /// Isolated config directory (or MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Destination backup directory.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify a backup directory's SHA-256 manifest.
+    VerifyBackup {
+        /// Backup directory containing MANIFEST.json.
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Compare an isolated config directory against a backup manifest.
+    ConfigDiff {
+        /// Isolated config directory (or MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Backup directory.
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Atomically swap a directory with a staged directory (rolls back on failure).
+    SteadySwap {
+        /// Current isolated config directory.
+        #[arg(long)]
+        current: PathBuf,
+        /// Staged replacement directory.
+        #[arg(long)]
+        staged: PathBuf,
+    },
+    /// Atomically write a file and read it back with concurrent-safe helpers.
+    AtomicWrite {
+        /// Target file path inside the isolated directory.
+        #[arg(long)]
+        path: PathBuf,
+        /// Content to write.
+        #[arg(long)]
+        content: String,
+    },
+    /// Validate update artifact contracts and print the dry-run plan (never downloads).
+    Update {
+        /// Target version string.
+        #[arg(long)]
+        version: String,
+        /// Artifact spec NAME=SHA256 (repeatable).
+        #[arg(long = "artifact")]
+        artifacts: Vec<String>,
+    },
+    /// Print the uninstall dry-run plan (never deletes anything).
+    Uninstall,
+    /// Parse and validate a magpie:// URL scheme link.
+    Url {
+        /// magpie:// URL to parse.
+        url: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SyncCommand {
+    /// Compare local and remote manifest state.
+    Status,
+    /// Show the same comparison with explicit file names.
+    Diff,
+    /// Push local changes to the remote (local wins).
+    Push,
+    /// Pull remote changes to the local directory (remote wins).
+    Pull,
+}
+
+#[derive(Debug, Subcommand)]
 enum ConfigCommand {
     /// Load every known config file and report parse errors.
     Validate {
@@ -249,7 +387,6 @@ enum ConfigCommand {
 
 #[derive(Debug, Subcommand)]
 enum CallerKeyCommand {
-    /// List caller keys with masked secrets.
     List {
         /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
         #[arg(long)]
@@ -287,7 +424,7 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             println!("renderer: {RENDERER_BACKEND}");
             println!("config_dir: {}", config_dir().display());
             println!("config_override_env: {CONFIG_DIR_ENV}");
-            println!("phase: 3 (iced tiny-skia native desktop, tray daemon, gateway lifecycle)");
+            println!("phase: 4 (iced tiny-skia desktop, ratatui TUI, embedded web API, sync)");
             Ok(ExitCode::SUCCESS)
         }
         Commands::VerifyRepo {
@@ -413,6 +550,187 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             host,
             port,
         } => phase3::cmd_desktop(config_dir.as_deref(), &host, port, DesktopMode::Tray),
+        Commands::Tui {
+            config_dir,
+            host,
+            port,
+            running,
+        } => phase4::cmd_tui(config_dir.as_deref(), port, &host, running),
+        Commands::Web { config_dir, listen } => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(phase4::cmd_web(config_dir.as_deref(), &listen))
+        }
+        Commands::Sync {
+            command,
+            backend,
+            dry_run,
+            config_dir,
+        } => {
+            let target = phase4::SyncTarget::parse(&backend).ok_or_else(|| {
+                format!("unknown sync backend: {backend} (use webdav, s3 or github)")
+            })?;
+            let sync_command = match command {
+                SyncCommand::Status => phase4::SyncCommand::Status,
+                SyncCommand::Diff => phase4::SyncCommand::Diff,
+                SyncCommand::Push => phase4::SyncCommand::Push,
+                SyncCommand::Pull => phase4::SyncCommand::Pull,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(phase4::cmd_sync(
+                config_dir.as_deref(),
+                sync_command,
+                dry_run,
+                target,
+            ))
+        }
+        Commands::Lifecycle { command } => run_lifecycle(command),
+    }
+}
+
+fn run_lifecycle(command: LifecycleCommand) -> AppResult<ExitCode> {
+    use lifecycle::{
+        backup_config, build_update_plan, lint_plist, parse_switch_link, prepare_autostart_plist,
+        uninstall_plan, verify_backup,
+    };
+    match command {
+        LifecycleCommand::Autostart {
+            out_dir,
+            config_dir,
+            program,
+        } => {
+            let dir = match out_dir {
+                Some(dir) => dir,
+                None => {
+                    let dir = std::env::temp_dir()
+                        .join(format!("magpie-autostart-{}", std::process::id()));
+                    std::fs::create_dir_all(&dir)?;
+                    dir
+                }
+            };
+            let isolated = phase4::normalize_config_dir(config_dir.as_deref())?;
+            let plist = prepare_autostart_plist(
+                &dir,
+                &program,
+                &[
+                    "tray".to_string(),
+                    "--port".to_string(),
+                    "13425".to_string(),
+                ],
+                &isolated,
+            )?;
+            lint_plist(&plist)?;
+            println!(
+                "plist: {} (validated with plutil -lint; LaunchAgents untouched)",
+                plist.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::Awake { seconds } => {
+            let seconds = seconds.min(60);
+            let mut guard = lifecycle::AwakeGuard::hold("magpie-rs-cli-awake")?;
+            let was_alive = guard.hold_for(std::time::Duration::from_secs(seconds))?;
+            guard.release()?;
+            println!("caffeinate held={was_alive} and released cleanly");
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::Backup { config_dir, out } => {
+            let dir = phase4::normalize_config_dir(config_dir.as_deref())?;
+            let manifest = backup_config(&dir, &out)?;
+            println!(
+                "backed up {} files to {}",
+                manifest.files.len(),
+                manifest.directory
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::VerifyBackup { dir } => {
+            let manifest = verify_backup(&dir)?;
+            println!(
+                "backup verified: {} files, checksums OK",
+                manifest.files.len()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::ConfigDiff { config_dir, dir } => {
+            let isolated = phase4::normalize_config_dir(config_dir.as_deref())?;
+            let diffs = lifecycle::config_diff_against_backup(&isolated, &dir)?;
+            println!("files differing from backup: {}", diffs.len());
+            for name in diffs {
+                println!("  diff: {name}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::SteadySwap { current, staged } => {
+            // Refuse to swap into the real default config dir.
+            let default_real = magpie_core::config_dir();
+            if current == default_real {
+                return Err("steady swap refuses the real config directory".into());
+            }
+            lifecycle::steady_swap(&current, &staged)?;
+            println!(
+                "atomically swapped {} with {}",
+                current.display(),
+                staged.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::AtomicWrite { path, content } => {
+            let default_real = magpie_core::config_dir();
+            if path.starts_with(&default_real) {
+                return Err("atomic write refuses the real config directory".into());
+            }
+            lifecycle::atomic_file_swap(&path, content.as_bytes())?;
+            let read = lifecycle::read_atomic(&path)?;
+            println!("atomic write/read verified ({} bytes)", read.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::Update { version, artifacts } => {
+            let pairs: Vec<(String, String)> = artifacts
+                .iter()
+                .map(|spec| {
+                    spec.split_once('=')
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .unwrap_or_else(|| (spec.clone(), String::new()))
+                })
+                .collect();
+            let plan = build_update_plan(true, &version, &pairs)?;
+            println!(
+                "update dry-run for version {}: {} artifacts (no network, no install)",
+                plan.target_version,
+                plan.artifacts.len()
+            );
+            for action in &plan.actions {
+                println!("  plan: {action}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::Uninstall => {
+            for step in uninstall_plan() {
+                println!(
+                    "- [{}] {}",
+                    if step.destructive {
+                        "dry-run destructive"
+                    } else {
+                        "dry-run"
+                    },
+                    step.action
+                );
+            }
+            println!("uninstall is dry-run only; /Applications/magpie.app is never touched");
+            Ok(ExitCode::SUCCESS)
+        }
+        LifecycleCommand::Url { url } => {
+            let link = parse_switch_link(&url)?;
+            println!(
+                "scheme={} host={} path={} query={}",
+                link.scheme, link.host, link.path, link.query
+            );
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 

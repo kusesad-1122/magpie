@@ -10,6 +10,7 @@ description = "Design tokens and iced (tiny-skia CPU) desktop UI for MagpieRS"
 [dependencies]
 iced = { workspace = true }
 image = { workspace = true }
+magpie-agent = { path = "../magpie-agent" }
 magpie-core = { path = "../magpie-core" }
 magpie-gateway = { path = "../magpie-gateway" }
 magpie-plugin-bun = { path = "../magpie-plugin-bun" }

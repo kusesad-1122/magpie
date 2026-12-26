@@ -12,6 +12,7 @@ axum = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
+magpie-agent = { path = "../magpie-agent" }
 magpie-core = { path = "../magpie-core" }
 magpie-plugin-bun = { path = "../magpie-plugin-bun" }
 magpie-plugin-js = { path = "../magpie-plugin-js" }

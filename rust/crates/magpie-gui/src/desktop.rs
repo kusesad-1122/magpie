@@ -20,9 +20,10 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use crate::design_tokens::{SemanticPalette, ThemePreference, iced_color};
 use crate::desktop_backend::{
     DataSnapshot, GroupDraft, GroupRow, PluginRow, ProviderDraft, ProviderRow, RuntimeController,
-    SettingsView, View, load_data_snapshot, persist_appearance, persist_gateway_settings,
-    persist_settings, remove_plugin_package, save_group_draft, save_provider_draft,
-    set_group_active, set_provider_active,
+    SettingsView, View, export_usage_csv_to_file, load_data_snapshot, persist_appearance,
+    persist_gateway_settings, persist_settings, remove_plugin_package, save_group_draft,
+    save_provider_draft, set_group_active, set_masking_flag, set_provider_active,
+    wire_agent_in_isolated_root,
 };
 use crate::icons::IconCache;
 use crate::ramuse::{MemorySample, sample_current_process};
@@ -729,6 +730,12 @@ pub enum Message {
     CycleTick,
     /// Quit after graceful gateway shutdown.
     Quit,
+    /// Wire one agent by its display label inside the isolated agent root.
+    WireAgent(String),
+    /// Toggle masking flag ("secrets" or "personal").
+    MaskingFlagToggled(&'static str, bool),
+    /// Export usage records to `<config>/exports/usage.csv`.
+    ExportUsageCsv,
 }
 
 struct TourStep {
@@ -752,7 +759,7 @@ impl TourState {
         let representative = |view: View| match view {
             View::Providers => Some("providers"),
             View::Gateway => Some("gateway"),
-            View::Plugins => Some("plugins"),
+            View::Masking => Some("masking"),
             View::Usage => Some("usage"),
             _ => None,
         };
@@ -897,6 +904,16 @@ impl DesktopApp {
         Task::batch(tasks)
     }
 
+    /// Text scale factor derived from `settings.text_size` (clamped 0.8–1.8).
+    pub fn text_scale_factor(&self) -> f32 {
+        self.ui
+            .as_ref()
+            .map(|ui| ui.snapshot.settings.text_size)
+            .unwrap_or(100)
+            .clamp(80, 180) as f32
+            / 100.0
+    }
+
     /// Access the currently open UI state for tests and trajectory probes.
     pub fn ui_state(&self) -> Option<&DesktopUiState> {
         self.ui.as_ref()
@@ -1021,9 +1038,13 @@ impl DesktopApp {
             self.tray_status = Some(error.to_string());
             return;
         }
+        let Some(tray_handle) = tray_icon() else {
+            self.tray_status = Some("failed to create menu-bar icon".to_string());
+            return;
+        };
         match TrayIconBuilder::new()
             .with_tooltip("MagpieRS")
-            .with_icon_templated(tray_icon())
+            .with_icon_templated(tray_handle)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(self.appearance.tray != "window")
             .build()
@@ -1704,6 +1725,59 @@ impl DesktopApp {
             }
             Message::TourTick => self.tour_tick(),
             Message::CycleTick => self.cycle_tick(),
+            Message::WireAgent(label) => {
+                let pending = self
+                    .ui
+                    .as_ref()
+                    .map(|ui| (ui.config_dir.clone(), ui.snapshot.settings.port));
+                if let Some((config_dir, port)) = pending {
+                    let base = format!("http://127.0.0.1:{port}");
+                    let result = wire_agent_in_isolated_root(&config_dir, &label, &base, false);
+                    if let Some(ui) = self.ui.as_mut() {
+                        ui.status = Some(match result {
+                            Ok(text) => text,
+                            Err(error) => error,
+                        });
+                    }
+                    self.refresh_data();
+                }
+                Task::none()
+            }
+            Message::MaskingFlagToggled(flag, enabled) => {
+                if let Some(config_dir) = self.ui.as_ref().map(|ui| ui.config_dir.clone()) {
+                    match set_masking_flag(&config_dir, &self.system_locale, flag, enabled) {
+                        Ok(settings) => {
+                            if let Some(ui) = self.ui.as_mut() {
+                                ui.snapshot.settings = settings;
+                                ui.status = Some("Saved".to_string());
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(ui) = self.ui.as_mut() {
+                                ui.status = Some(error);
+                            }
+                        }
+                    }
+                    self.refresh_data();
+                }
+                Task::none()
+            }
+            Message::ExportUsageCsv => {
+                let pending = self
+                    .ui
+                    .as_ref()
+                    .map(|ui| (ui.config_dir.clone(), ui.snapshot.usage.clone()));
+                if let Some((config_dir, usage)) = pending {
+                    let result = export_usage_csv_to_file(&config_dir, &usage);
+                    if let Some(ui) = self.ui.as_mut() {
+                        ui.status = Some(match result {
+                            Ok(path) => format!("Exported {path}"),
+                            Err(error) => error,
+                        });
+                    }
+                }
+                Task::none()
+            }
             Message::Quit => {
                 self.close_ui();
                 self.tray = None;
@@ -1922,12 +1996,13 @@ pub fn run_desktop(config: DesktopConfig) -> iced::Result {
     )
     .title("magpie")
     .antialiasing(true)
+    .scale_factor(|app: &DesktopApp, _window| app.text_scale_factor())
     .subscription(DesktopApp::subscription)
     .theme(DesktopApp::theme)
     .run()
 }
 
-fn tray_icon() -> Icon {
+fn tray_icon() -> Option<Icon> {
     let size = 32u32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     for y in 5..27 {
@@ -1937,7 +2012,7 @@ fn tray_icon() -> Icon {
             rgba[index..index + 4].copy_from_slice(&[0, 0, 0, 255]);
         }
     }
-    Icon::from_rgba(rgba, size, size).expect("32x32 tray icon is valid")
+    Icon::from_rgba(rgba, size, size).ok()
 }
 
 fn system_locale() -> String {
@@ -2400,12 +2475,6 @@ fn topbar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message>
                 palette
             ),
             secondary_button(rss, Some(Message::SampleRss), false, palette),
-            secondary_button(
-                tr(lang, TextKey::Settings),
-                Some(Message::OpenSettings(SettingsTab::General)),
-                ui.settings_open,
-                palette,
-            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -2549,41 +2618,119 @@ fn metric_card<'a>(
 
 fn agents_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
+    let agents = &ui.snapshot.agents;
+    let mut list = column![].spacing(8);
+    if agents.is_empty() {
+        list = list.push(empty_state(
+            tr(lang, TextKey::NoAgents),
+            "Agent discovery runs under the isolated agent root; no agents were found there.",
+            palette,
+        ));
+    } else {
+        for agent in agents {
+            let state_badge = match agent.state.as_str() {
+                "configured" => badge("configured", palette.green, palette.green_soft, palette),
+                "not-configured" => {
+                    badge("not configured", palette.amber, palette.amber_soft, palette)
+                }
+                "invalid" => badge("invalid", palette.red, palette.red_soft, palette),
+                _ => badge("missing", palette.muted, palette.pill, palette),
+            };
+            let gateway_badge = if agent.matches_gateway {
+                badge("gateway", palette.accent, palette.accent_soft, palette)
+            } else {
+                badge("other", palette.fg_2, palette.pill, palette)
+            };
+            let env_badge = if agent.env_set {
+                badge("env set", palette.fg, palette.sel, palette)
+            } else {
+                badge("—", palette.fg_2, palette.pill, palette)
+            };
+            list = list.push(ui_card(
+                row![
+                    column![
+                        text(agent.label.clone()).size(13),
+                        text(agent.config_path.clone())
+                            .size(10.5)
+                            .color(color(palette.muted)),
+                    ]
+                    .spacing(2),
+                    space::horizontal(),
+                    state_badge,
+                    gateway_badge,
+                    env_badge,
+                    secondary_button(
+                        "Wire",
+                        Some(Message::WireAgent(agent.label.clone())),
+                        false,
+                        palette,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                palette,
+            ));
+        }
+    }
     column![
         page_header(
             ui,
             tr(lang, TextKey::Agents),
-            "Connect Claude Code, Codex and other local agents",
+            "Connect Claude Code, Codex and Claude Desktop to the local gateway",
             palette,
             true,
         ),
         row![mode_badge(ui, palette), space::horizontal()],
         space::vertical().height(12),
-        ui_card(
-            row![
-                text("PROFILES").size(10.5).color(color(palette.muted)),
-                badge("default", palette.fg, palette.pill, palette),
-                space::horizontal(),
-                secondary_button("＋ Save current", None, false, palette),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            palette,
-        ),
-        space::vertical().height(12),
-        empty_state(
-            tr(lang, TextKey::NoAgents),
-            "Phase 4 wires Agent discovery and configuration. Profiles and the card layout are ready.",
-            palette,
-        ),
+        list,
     ]
-    .spacing(0)
     .width(Length::Fill)
     .into()
 }
 
 fn sessions_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
+    let sessions = &ui.snapshot.sessions;
+    let mut list = column![].spacing(8);
+    if sessions.is_empty() {
+        list = list.push(empty_state(
+            tr(lang, TextKey::NoSessions),
+            "No session files were found under the isolated session root.",
+            palette,
+        ));
+    } else {
+        for session in sessions {
+            list = list.push(ui_card(
+                row![
+                    column![
+                        text(session.agent.clone()).size(12.5),
+                        text(format!(
+                            "{} · {} lines · {} bytes",
+                            session.id,
+                            session.lines,
+                            human_bytes(session.size_bytes)
+                        ))
+                        .size(10.5)
+                        .color(color(palette.muted)),
+                        text(session.preview.clone())
+                            .size(11.5)
+                            .color(color(palette.fg_2)),
+                    ]
+                    .spacing(3),
+                    space::horizontal(),
+                    badge(
+                        session.path.clone(),
+                        palette.accent,
+                        palette.accent_soft,
+                        palette
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                palette,
+            ));
+        }
+    }
     column![
         page_header(
             ui,
@@ -2593,33 +2740,17 @@ fn sessions_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
             true,
         ),
         row![
-            badge("All agents", palette.fg, palette.pill, palette),
-            mode_badge(ui, palette)
+            badge(
+                format!("{} sessions", sessions.len()),
+                palette.fg,
+                palette.pill,
+                palette
+            ),
+            mode_badge(ui, palette),
         ],
         space::vertical().height(12),
-        ui_card(
-            column![
-                text("Local session access").size(13),
-                text("Sessions stay unread until an agent enables access in Phase 4.")
-                    .size(12)
-                    .color(color(palette.muted)),
-                row![
-                    secondary_button("Allow read access", None, false, palette),
-                    secondary_button("Trash", None, false, palette),
-                ]
-                .spacing(8),
-            ]
-            .spacing(8),
-            palette,
-        ),
-        space::vertical().height(12),
-        empty_state(
-            tr(lang, TextKey::NoSessions),
-            "Folder groups, session detail and trash restore will use the Phase 4 session index.",
-            palette,
-        ),
+        list,
     ]
-    .spacing(0)
     .width(Length::Fill)
     .into()
 }
@@ -2654,7 +2785,73 @@ fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     for item in counts {
         list = list.push(item);
     }
-    if ui.snapshot.library_counts.values().all(|count| *count == 0) {
+    let skills = &ui.snapshot.skills;
+    let mcp = &ui.snapshot.mcp_servers;
+    if !skills.is_empty() {
+        let mut skill_rows = column![].spacing(6);
+        for (name, description, path) in skills {
+            skill_rows = skill_rows.push(ui_subtle(
+                row![
+                    column![
+                        text(name.clone()).size(12),
+                        text(description.clone())
+                            .size(10.5)
+                            .color(color(palette.muted))
+                    ],
+                    space::horizontal(),
+                    badge(path.clone(), palette.fg, palette.sel, palette),
+                ]
+                .spacing(8),
+                palette,
+            ));
+        }
+        list = list.push(
+            container(
+                column![section_label("SKILLS · SKILL.md SCAN", palette), skill_rows,].spacing(8),
+            )
+            .padding(Padding::from([10.0, 14.0]))
+            .width(Length::Fill)
+            .style(subtle_style(palette, 8.0)),
+        );
+    }
+    if !mcp.is_empty() {
+        let mut mcp_rows = column![].spacing(6);
+        for (name, command, arg_count, has_env) in mcp {
+            mcp_rows = mcp_rows.push(ui_subtle(
+                row![
+                    column![
+                        text(name.clone()).size(12),
+                        text(command.clone()).size(10.5).color(color(palette.muted)),
+                    ]
+                    .spacing(2),
+                    space::horizontal(),
+                    badge(
+                        format!("{} args", arg_count),
+                        palette.fg_2,
+                        palette.pill,
+                        palette
+                    ),
+                    if *has_env {
+                        badge("env", palette.amber, palette.amber_soft, palette)
+                    } else {
+                        badge("—", palette.fg_2, palette.pill, palette)
+                    },
+                ]
+                .spacing(8),
+                palette,
+            ));
+        }
+        list = list.push(
+            container(column![section_label("MCP SERVERS", palette), mcp_rows].spacing(8))
+                .padding(Padding::from([10.0, 14.0]))
+                .width(Length::Fill)
+                .style(subtle_style(palette, 8.0)),
+        );
+    }
+    if ui.snapshot.library_counts.values().all(|count| *count == 0)
+        && skills.is_empty()
+        && mcp.is_empty()
+    {
         list = list.push(empty_state(
             tr(lang, TextKey::NoLibrary),
             "MCP servers, Skills and other shared entries appear here once configured.",
@@ -2681,13 +2878,50 @@ fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         space::vertical().height(12),
         ui_card(list, palette),
     ]
-    .spacing(0)
     .width(Length::Fill)
     .into()
 }
 
 fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
+    let artifacts = &ui.snapshot.artifacts;
+    let mut list = column![].spacing(8);
+    if artifacts.is_empty() {
+        list = list.push(empty_state(
+            tr(lang, TextKey::NoArtifacts),
+            "No document rows in the SQLite docs/totals store yet.",
+            palette,
+        ));
+    } else {
+        for artifact in artifacts {
+            list = list.push(ui_card(
+                row![
+                    column![
+                        text(artifact.path.clone()).size(12.5),
+                        text(format!(
+                            "{} · v{} · {} bytes · coll {}",
+                            artifact.path, artifact.version, artifact.bytes, artifact.coll
+                        ))
+                        .size(10.5)
+                        .color(color(palette.muted)),
+                    ]
+                    .spacing(2),
+                    space::horizontal(),
+                    badge(
+                        "v".to_string() + &artifact.version.to_string(),
+                        palette.accent,
+                        palette.accent_soft,
+                        palette
+                    ),
+                    secondary_button("Preview", None, false, palette),
+                    secondary_button("Export", None, false, palette),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                palette,
+            ));
+        }
+    }
     column![
         page_header(
             ui,
@@ -2715,7 +2949,12 @@ fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
         space::vertical().height(12),
         ui_card(
             row![
-                metric_card("SQLite docs", ui.snapshot.artifact_docs.to_string(), "usage.db", palette),
+                metric_card(
+                    "SQLite docs",
+                    ui.snapshot.artifact_docs.to_string(),
+                    "usage.db",
+                    palette
+                ),
                 metric_card(
                     "Stored bytes",
                     human_bytes(ui.snapshot.artifact_bytes.max(0) as u64),
@@ -2727,13 +2966,8 @@ fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
             palette,
         ),
         space::vertical().height(12),
-        empty_state(
-            tr(lang, TextKey::NoArtifacts),
-            "The artifact browser and share server remain Phase 4 work; the local document totals are live.",
-            palette,
-        ),
+        list,
     ]
-    .spacing(0)
     .width(Length::Fill)
     .into()
 }
@@ -2836,12 +3070,20 @@ fn provider_row<'a>(
     provider: &'a ProviderRow,
     palette: SemanticPalette,
 ) -> Element<'a, Message> {
+    let icon_fg = theme_fg_color(palette);
     let icon = provider
         .icon
         .as_deref()
         .map(normalize_icon_name)
         .and_then(|name| ui.icons.peek(&name))
-        .map(|handle| svg::Svg::new(handle).width(24).height(24));
+        .map(|handle| {
+            svg::Svg::new(handle)
+                .width(24)
+                .height(24)
+                .style(move |_, _| svg::Style {
+                    color: Some(color(icon_fg)),
+                })
+        });
     let logo: Element<'_, Message> = if let Some(icon) = icon {
         container(icon)
             .padding(4)
@@ -3229,7 +3471,12 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                 false,
                 palette,
             ),
-            secondary_button("Settings ›", Some(Message::OpenSettings(SettingsTab::Models)), false, palette),
+            secondary_button(
+                "Settings ›",
+                Some(Message::OpenSettings(SettingsTab::Models)),
+                false,
+                palette
+            ),
         ]
         .spacing(8),
         space::vertical().height(12),
@@ -3239,7 +3486,9 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                     column![
                         text("REQUEST").size(10.5).color(color(palette.muted)),
                         text("Agent / API client").size(13),
-                        text("OpenAI · Anthropic · Gemini").size(11).color(color(palette.muted)),
+                        text("OpenAI · Anthropic · Gemini")
+                            .size(11)
+                            .color(color(palette.muted)),
                     ]
                     .spacing(4),
                     palette,
@@ -3249,7 +3498,9 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                     column![
                         text("MAGPIE HUB").size(10.5).color(color(palette.muted)),
                         text(format!("{} models", gateway.models)).size(13),
-                        text(format!("{} in flight", gateway.in_flight)).size(11).color(color(palette.muted)),
+                        text(format!("{} in flight", gateway.in_flight))
+                            .size(11)
+                            .color(color(palette.muted)),
                     ]
                     .spacing(4),
                     palette,
@@ -3263,8 +3514,18 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         ),
         space::vertical().height(12),
         row![
-            metric_card("Requests", gateway.requests.to_string(), "current ledger", palette),
-            metric_card("In flight", gateway.in_flight.to_string(), "live concurrency", palette),
+            metric_card(
+                "Requests",
+                gateway.requests.to_string(),
+                "current ledger",
+                palette
+            ),
+            metric_card(
+                "In flight",
+                gateway.in_flight.to_string(),
+                "live concurrency",
+                palette
+            ),
             metric_card(
                 "Routing mode",
                 ui.snapshot
@@ -3275,22 +3536,75 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                 format!(
                     "retry {} · {}",
                     ui.snapshot.settings.retry_count.unwrap_or(3),
-                    ui.snapshot.settings.retry_codes.as_deref().unwrap_or("429,5xx")
+                    ui.snapshot
+                        .settings
+                        .retry_codes
+                        .as_deref()
+                        .unwrap_or("429,5xx")
                 ),
                 palette,
             ),
         ]
         .spacing(10),
         space::vertical().height(12),
-        empty_state(
-            "Request trace",
-            "Candidate order and live failures are active. Per-request trace history lands with Phase 4.",
-            palette,
-        ),
+        routing_trace_section(ui, palette),
     ]
     .spacing(0)
     .width(Length::Fill)
     .into()
+}
+
+fn theme_fg_color(palette: SemanticPalette) -> &'static str {
+    palette.fg
+}
+
+fn routing_trace_section(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let traces = &ui.snapshot.routing_traces;
+    if traces.is_empty() {
+        return empty_state(
+            "Request trace",
+            "No routed requests have completed in this session yet. Live traces appear here after the gateway forwards a request (payloads are never stored).",
+            palette,
+        );
+    }
+    let mut list = column![].spacing(6);
+    for trace in traces.iter().take(20) {
+        let status_text = trace
+            .status
+            .map_or_else(|| "pending".to_string(), |s| s.to_string());
+        list = list.push(ui_subtle(
+            row![
+                text(trace.model.clone()).size(12),
+                badge(trace.endpoint.clone(), palette.fg_2, palette.pill, palette),
+                space::horizontal(),
+                text(format!("{} · {} tok", trace.account, trace.total_tokens))
+                    .size(11)
+                    .color(color(palette.muted)),
+                badge(status_text, palette.fg_2, palette.pill, palette),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            palette,
+        ));
+    }
+    ui_card(
+        column![
+            row![
+                text("Recent routing traces").size(13),
+                space::horizontal(),
+                badge(
+                    format!("{}", traces.len()),
+                    palette.accent,
+                    palette.accent_soft,
+                    palette
+                )
+            ]
+            .spacing(8),
+            list,
+        ]
+        .spacing(8),
+        palette,
+    )
 }
 
 fn groups_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
@@ -3497,7 +3811,11 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     if let Some(error) = gateway.error.as_ref() {
         status_lines = status_lines.push(text(error.clone()).size(11.5).color(color(palette.red)));
     }
-    let connect_code = format!("export OPENAI_BASE_URL=\"{addr}/v1\"\ncurl \"{addr}/v1/models\"",);
+    let base = addr
+        .strip_prefix("http://")
+        .map(|_| addr.clone())
+        .unwrap_or_else(|| format!("http://{addr}"));
+    let connect_code = format!("export OPENAI_BASE_URL=\"{base}/v1\"\ncurl \"{base}/v1/models\"");
     column![
         page_header(
             ui,
@@ -3665,19 +3983,68 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
             .align_y(Alignment::Center),
         );
     }
-    let chart = ui_subtle(
-        column![
-            text("No chartable history in this build")
-                .size(13)
-                .color(color(palette.fg)),
-            text("The current in-memory ledger is shown in the cards above. No synthetic bars are drawn; request history and line patterns will bind to the Phase 4 store.")
-                .size(11.5)
-                .color(color(palette.muted)),
-            legend,
-        ]
-        .spacing(8),
-        palette,
-    );
+    let usage = &ui.snapshot.usage;
+    let chart = if usage.buckets.is_empty() {
+        ui_subtle(
+            column![
+                text("No chartable history").size(13).color(color(palette.fg)),
+                text("The SQLite usage_records store has no rows in this window. No synthetic bars are drawn.")
+                    .size(11.5)
+                    .color(color(palette.muted)),
+                legend,
+            ]
+            .spacing(8),
+            palette,
+        )
+    } else {
+        let max_tokens = usage
+            .buckets
+            .iter()
+            .map(|(_, tokens, _)| *tokens)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut bars = column![].spacing(6);
+        for (day, tokens, requests) in usage.buckets.iter().rev() {
+            let width = ((*tokens as f64 / max_tokens as f64) * 200.0).round() as u32;
+            bars = bars.push(ui_subtle(
+                row![
+                    text(day.clone()).size(11).width(Length::Fixed(104.0)),
+                    space::horizontal(),
+                    badge(
+                        format!("{width}%"),
+                        palette.accent,
+                        palette.accent_soft,
+                        palette
+                    ),
+                    text(format!("{} tok · {} req", tokens, requests))
+                        .size(10.5)
+                        .color(color(palette.muted)),
+                ]
+                .spacing(8),
+                palette,
+            ));
+        }
+        ui_subtle(
+            column![
+                row![
+                    text("Traffic by series").size(13),
+                    space::horizontal(),
+                    text(if ui.snapshot.settings.colorblind {
+                        "Okabe–Ito colorblind-safe palette"
+                    } else {
+                        "Default series palette"
+                    })
+                    .size(11)
+                    .color(color(palette.muted)),
+                ],
+                bars,
+            ]
+            .spacing(8),
+            palette,
+        )
+    };
+
     column![
         page_header(
             ui,
@@ -3696,12 +4063,23 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
             badge("24 hours", palette.fg_2, palette.pill, palette),
             badge("7 days", palette.fg_2, palette.pill, palette),
             badge("All", palette.fg_2, palette.pill, palette),
+            secondary_button("Export CSV", Some(Message::ExportUsageCsv), false, palette),
         ]
         .spacing(6),
         space::vertical().height(12),
         row![
-            metric_card("Tokens", gateway.tokens.to_string(), "in-memory settlement ledger", palette),
-            metric_card("Requests", gateway.requests.to_string(), "in-memory settlement ledger", palette),
+            metric_card(
+                "Tokens",
+                gateway.tokens.to_string(),
+                "in-memory settlement ledger",
+                palette
+            ),
+            metric_card(
+                "Requests",
+                gateway.requests.to_string(),
+                "in-memory settlement ledger",
+                palette
+            ),
             metric_card(
                 "Cost",
                 format!("${:.4}", gateway.cost_usd),
@@ -3732,9 +4110,29 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
                 ],
                 chart,
                 row![
-                    metric_card("Agents", "Phase 4", "aggregation pending", palette),
-                    metric_card("Models", ui.snapshot.providers.iter().map(|p| p.models.len()).sum::<usize>().to_string(), "configured models", palette),
-                    metric_card("Accounts", ui.snapshot.providers.len().to_string(), "providers", palette),
+                    metric_card(
+                        "Agents",
+                        usage.requests.to_string(),
+                        "SQLite aggregate",
+                        palette
+                    ),
+                    metric_card(
+                        "Models",
+                        ui.snapshot
+                            .providers
+                            .iter()
+                            .map(|p| p.models.len())
+                            .sum::<usize>()
+                            .to_string(),
+                        "configured models",
+                        palette
+                    ),
+                    metric_card(
+                        "Accounts",
+                        ui.snapshot.providers.len().to_string(),
+                        "providers",
+                        palette
+                    ),
                 ]
                 .spacing(10),
             ]
@@ -3742,19 +4140,149 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
             palette,
         ),
         space::vertical().height(12),
-        empty_state(
-            "Historical request table",
-            "The in-memory ledger and SQLite row count are live. Full aggregation, CSV export and request history land in Phase 4.",
-            palette,
-        ),
+        ui_card(usage_table(usage, palette), palette),
     ]
     .spacing(0)
     .width(Length::Fill)
     .into()
 }
 
+fn usage_table(
+    usage: &crate::desktop_backend::UsageAggregate,
+    palette: SemanticPalette,
+) -> Element<'_, Message> {
+    if usage.recent.is_empty() {
+        return empty_state(
+            "Historical request table",
+            "No usage_records rows in this window. Request history appears here once the gateway records usage.",
+            palette,
+        );
+    }
+    let mut rows: iced::widget::Column<'_, Message> = column![].spacing(6);
+    for row in usage.recent.iter() {
+        rows = rows.push(ui_subtle(
+            row![
+                text(format!("{}", row.ts_ms))
+                    .size(10.5)
+                    .width(Length::Fixed(120.0))
+                    .color(color(palette.muted)),
+                text(row.model.clone().unwrap_or_else(|| "unknown".to_string())).size(12),
+                space::horizontal(),
+                text(format!("{} tok · ${:.4}", row.total_tokens, row.cost_usd))
+                    .size(11)
+                    .color(color(palette.muted)),
+                row.status.map_or_else(
+                    || badge("—", palette.fg_2, palette.pill, palette),
+                    |status| badge(status.to_string(), palette.fg_2, palette.pill, palette)
+                )
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            palette,
+        ));
+    }
+    ui_card(rows, palette)
+}
+
 fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
+    let masking = &ui.snapshot.masking;
+    let enabled_rules =
+        masking.secrets || masking.personal || masking.words > 0 || masking.rules > 0;
+    let mut list = column![].spacing(8);
+    list = list.push(ui_card(
+        row![
+            metric_card(
+                "Secrets",
+                if masking.secrets { "on" } else { "off" },
+                "API keys, tokens, passwords",
+                palette
+            ),
+            metric_card(
+                "Personal",
+                if masking.personal { "on" } else { "off" },
+                "emails, phone, ID numbers",
+                palette
+            ),
+            metric_card(
+                "Words",
+                masking.words.to_string(),
+                "user-supplied words",
+                palette
+            ),
+            metric_card(
+                "Custom rules",
+                masking.rules.to_string(),
+                "redactRules",
+                palette
+            ),
+        ]
+        .spacing(10),
+        palette,
+    ));
+    let mut status_rows = column![].spacing(6);
+    status_rows = status_rows.push(ui_subtle(
+        row![
+            text("Masking switch").size(12),
+            space::horizontal(),
+            if masking.masking_off {
+                badge("off as a whole", palette.amber, palette.amber_soft, palette)
+            } else if enabled_rules {
+                badge("enabled", palette.green, palette.green_soft, palette)
+            } else {
+                badge("idle", palette.muted, palette.pill, palette)
+            }
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        palette,
+    ));
+    status_rows = status_rows.push(ui_subtle(
+        row![
+            secondary_button(
+                if masking.secrets {
+                    "Secrets: on"
+                } else {
+                    "Secrets: off"
+                },
+                Some(Message::MaskingFlagToggled("secrets", !masking.secrets)),
+                masking.secrets,
+                palette
+            ),
+            secondary_button(
+                if masking.personal {
+                    "Personal: on"
+                } else {
+                    "Personal: off"
+                },
+                Some(Message::MaskingFlagToggled("personal", !masking.personal)),
+                masking.personal,
+                palette
+            ),
+            space::horizontal(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        palette,
+    ));
+    status_rows = status_rows.push(ui_subtle(
+        row![
+            text("Gateway hits").size(12),
+            space::horizontal(),
+            badge("counted per request", palette.fg_2, palette.pill, palette)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        palette,
+    ));
+    list = list.push(ui_card(status_rows, palette));
+    if !enabled_rules && !masking.masking_off {
+        list = list.push(empty_state(
+            tr(lang, TextKey::NoMasking),
+            "Turn on Secrets, Personal data or add custom rules to start masking.",
+            palette,
+        ));
+    }
     column![
         page_header(
             ui,
@@ -3765,39 +4293,7 @@ fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         ),
         row![mode_badge(ui, palette), space::horizontal()],
         space::vertical().height(12),
-        row![
-            metric_card("Masked values", "0", "7-day Phase 4 history", palette),
-            metric_card("Requests", "0", "local masking history", palette),
-            metric_card("Held back", "0", "awaiting classifier", palette),
-            metric_card("Put back", "0", "restored before sending", palette),
-        ]
-        .spacing(10),
-        space::vertical().height(12),
-        ui_card(
-            column![
-                text("How masking works").size(14),
-                text("Sensitive values are replaced locally before the request leaves magpie. Original values, replacements and the matching rule stay on this Mac.")
-                    .size(12)
-                    .color(color(palette.muted)),
-                row![
-                    badge("1 · Detect", palette.accent, palette.accent_soft, palette),
-                    text("→").size(15).color(color(palette.muted)),
-                    badge("2 · Replace", palette.accent, palette.accent_soft, palette),
-                    text("→").size(15).color(color(palette.muted)),
-                    badge("3 · Restore", palette.accent, palette.accent_soft, palette),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(9),
-            palette,
-        ),
-        space::vertical().height(12),
-        empty_state(
-            tr(lang, TextKey::NoMasking),
-            "The masking summary, tutorials and request/value table are complete UI shells; the redact engine lands in Phase 4.",
-            palette,
-        ),
+        list,
     ]
     .spacing(0)
     .width(Length::Fill)
@@ -4072,20 +4568,30 @@ fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
             palette,
         ),
         SettingsTab::Privacy => settings_info(
-            "Privacy & Security",
+            tr(lang, TextKey::PrivacySecurity),
             &[
-                ("Masking", "Redaction controls and rules land in Phase 4."),
                 (
-                    "LAN sharing",
-                    if ui.snapshot.settings.lan {
-                        "Enabled for the configured gateway port"
+                    tr(lang, TextKey::Masking),
+                    if ui.snapshot.masking.secrets
+                        || ui.snapshot.masking.personal
+                        || ui.snapshot.masking.rules > 0
+                    {
+                        "Enabled rules are configured in settings.json"
                     } else {
-                        "Loopback only"
+                        tr(lang, TextKey::PrivacyMaskingDesc)
                     },
                 ),
                 (
-                    "Credentials",
-                    "Secrets are never copied into UI state or rendered text.",
+                    tr(lang, TextKey::NetworkSharing),
+                    if ui.snapshot.settings.lan {
+                        tr(lang, TextKey::LanShared)
+                    } else {
+                        tr(lang, TextKey::LanLoopback)
+                    },
+                ),
+                (
+                    tr(lang, TextKey::CredentialsNote),
+                    tr(lang, TextKey::CredentialsNoteDesc),
                 ),
             ],
             palette,
@@ -4104,9 +4610,9 @@ fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
         SettingsTab::Sync => {
             let config_dir = ui.snapshot.config_dir.clone();
             settings_info(
-                "Sync and backup",
+                tr(lang, TextKey::SyncBackup),
                 &[
-                    ("Backends", "WebDAV, S3 and GitHub sync remain Phase 4."),
+                    ("Backends", "WebDAV, S3 and GitHub sync (`magpie-rs sync`)"),
                     ("Local config", config_dir.as_str()),
                 ],
                 palette,
@@ -4158,7 +4664,7 @@ fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
             row![
                 column![
                     text(tr(lang, TextKey::Appearance)).size(13),
-                    text("Light, Dark or the current macOS appearance; chart series and chrome update immediately.")
+                    text(tr(lang, TextKey::AppearanceHint))
                         .size(11.5)
                         .color(color(palette.muted)),
                 ]
@@ -4190,24 +4696,26 @@ fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
             divider(palette),
             setting_toggle(
                 tr(lang, TextKey::ColorblindMode),
-                "Okabe–Ito series palette with distinct chart line patterns in the upstream UI.",
+                tr(lang, TextKey::ColorblindHint),
                 settings.colorblind,
                 Message::ColorblindToggled(!settings.colorblind),
                 palette,
+                lang,
             ),
             divider(palette),
             setting_toggle(
                 tr(lang, TextKey::ReduceMotion),
-                "Holds animations still.",
+                tr(lang, TextKey::MotionHint),
                 settings.reduce_motion,
                 Message::ReduceMotionToggled(!settings.reduce_motion),
                 palette,
+                lang,
             ),
             divider(palette),
             setting_choices(
-                "Text size",
-                "Persisted zoom preference; native iced text scaling remains PARTIAL(P3).",
-                [100, 110, 115, 120, 125, 150]
+                tr(lang, TextKey::TextSize),
+                tr(lang, TextKey::TextSizeHint),
+                [80, 90, 100, 110, 115, 120, 125, 150]
                     .into_iter()
                     .map(|size| {
                         (
@@ -4221,32 +4729,34 @@ fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
             ),
             divider(palette),
             setting_toggle(
-                "Increase contrast",
-                "Darker text and clearer edges, matching macOS Increase Contrast.",
+                tr(lang, TextKey::IncreaseContrast),
+                tr(lang, TextKey::ContrastHint),
                 settings.contrast == "more",
                 Message::ContrastToggled(settings.contrast != "more"),
                 palette,
+                lang,
             ),
             divider(palette),
             setting_toggle(
-                "Loading bird",
-                "Stored upstream preference; the native shell draws no loading animation yet.",
+                tr(lang, TextKey::LoadingBird),
+                tr(lang, TextKey::BirdHint),
                 !settings.no_bird,
                 Message::BirdToggled(settings.no_bird),
                 palette,
+                lang,
             ),
             divider(palette),
             setting_choices(
-                "Open from the menu bar",
-                "Choose what a menu-bar click opens.",
+                tr(lang, TextKey::MenuBarOpen),
+                tr(lang, TextKey::MenuBarHint),
                 vec![
                     (
-                        "Quick panel".to_string(),
+                        tr(lang, TextKey::QuickPanel).to_string(),
                         Message::TrayBehaviorChosen("panel".to_string()),
                         settings.tray == "panel",
                     ),
                     (
-                        "Main window".to_string(),
+                        tr(lang, TextKey::MainWindow).to_string(),
                         Message::TrayBehaviorChosen("window".to_string()),
                         settings.tray == "window",
                     ),
@@ -4255,21 +4765,21 @@ fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
             ),
             divider(palette),
             setting_choices(
-                "Show in Dock",
-                "Persisted preference; this bundle keeps LSUIElement enabled.",
+                tr(lang, TextKey::ShowInDock),
+                tr(lang, TextKey::DockHint),
                 vec![
                     (
-                        "Hide".to_string(),
+                        tr(lang, TextKey::Hide).to_string(),
                         Message::DockChosen("off".to_string()),
                         settings.dock == "off",
                     ),
                     (
-                        "With window".to_string(),
+                        tr(lang, TextKey::WithWindow).to_string(),
                         Message::DockChosen("window".to_string()),
                         settings.dock == "window",
                     ),
                     (
-                        "Show".to_string(),
+                        tr(lang, TextKey::Show).to_string(),
                         Message::DockChosen("on".to_string()),
                         settings.dock == "on",
                     ),
@@ -4342,7 +4852,9 @@ fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
             .spacing(8),
             divider(palette),
             row![
-                text("System fonts").size(12.5).width(Length::Fill),
+                text(tr(lang, TextKey::SystemFonts))
+                    .size(12.5)
+                    .width(Length::Fill),
                 text("SF Pro Text · PingFang SC · SF Mono / Menlo")
                     .size(11.5)
                     .color(color(palette.muted)),
@@ -4452,6 +4964,7 @@ fn settings_network(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
                 settings.lan,
                 Message::LanToggled(!settings.lan),
                 palette,
+                lang,
             ),
             divider(palette),
             row![
@@ -4595,6 +5108,7 @@ fn setting_toggle<'a>(
     enabled: bool,
     message: Message,
     palette: SemanticPalette,
+    lang: Language,
 ) -> Element<'a, Message> {
     row![
         column![
@@ -4604,7 +5118,14 @@ fn setting_toggle<'a>(
         .spacing(2)
         .width(Length::Fill),
         secondary_button(
-            if enabled { "On" } else { "Off" },
+            tr(
+                lang,
+                if enabled {
+                    TextKey::Enabled
+                } else {
+                    TextKey::Disabled
+                }
+            ),
             Some(message),
             enabled,
             palette

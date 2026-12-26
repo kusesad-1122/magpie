@@ -50,15 +50,14 @@ iced = { version = "0.14", default-features = false, features = ["tiny-skia", "i
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 rquickjs = "0.15"
-rust-embed = "8.14"
+rust-embed = { version = "8.14", features = ["include-exclude"] }
 tray-icon = { version = "0.29", default-features = false }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = "0.29"
 [workspace.metadata.locked_stack]
 # Promoted into [workspace.dependencies] as each phase consumes them.
 rquickjs = "0.15"
-ratatui = "0.30 (features = [crossterm])"
-crossterm = "0.29"
 anyhow = "1.0"
-dirs = "7.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

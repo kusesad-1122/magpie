@@ -20,10 +20,14 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 use uuid::Uuid;
 
+use magpie_agent::masking::{
+    CustomRule, MaskStats, MaskingConfig, MaskingEngine, mask_json_strings, restore_json_strings,
+};
 use magpie_core::{
     CALLER_KEYS_FILE, CallerKey, GatewayError, PROVIDERS_FILE, Provider, ProvidersConfig,
     SETTINGS_FILE, Settings, load_caller_keys, load_providers, load_settings,
 };
+use magpie_storage::{Database, UsageRecord};
 
 use crate::WireProtocol;
 
@@ -52,6 +56,19 @@ use crate::usage::{
     usage_from_openai,
 };
 
+/// Fresh fallback engine when a custom regex rule fails to compile.
+fn fallback_masker() -> MaskingEngine {
+    MaskingEngine::new(MaskingConfig::default()).unwrap_or_else(|_| MaskingEngine::empty())
+}
+
+/// Current Unix time in milliseconds (for trace timestamps).
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// Client-facing endpoint kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientEndpoint {
@@ -70,6 +87,18 @@ pub enum ClientEndpoint {
 }
 
 impl ClientEndpoint {
+    /// Short protocol label used in traces and logs (no secrets).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Messages => "messages",
+            Self::Responses => "responses",
+            Self::Gemini => "gemini",
+            Self::GeminiStream => "gemini-stream",
+            Self::Embeddings => "embeddings",
+        }
+    }
+
     fn is_gemini(self) -> bool {
         matches!(self, Self::Gemini | Self::GeminiStream)
     }
@@ -182,6 +211,135 @@ impl RuntimeConfig {
     }
 }
 
+/// One redacted routing decision recorded by the gateway.
+///
+/// No request body or secret is stored; only the candidate that was used,
+/// the resulting status and token usage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutingTrace {
+    /// Request id.
+    pub request_id: String,
+    /// Unix milliseconds.
+    pub ts_ms: i64,
+    /// Requested model (or `unknown`).
+    pub model: String,
+    /// Endpoint protocol label.
+    pub endpoint: String,
+    /// Candidate that answered successfully, or the last one attempted.
+    pub account: String,
+    /// Provider id, when known.
+    pub provider: String,
+    /// Final client-facing status.
+    pub status: Option<u16>,
+    /// Total tokens settled, when the response completed.
+    pub total_tokens: u64,
+    /// Whether a circuit breaker opened during this request.
+    pub circuit_opened: bool,
+}
+
+/// Bounded in-memory ring buffer of recent routing decisions.
+///
+/// Holds at most `MAX_ROUTING_TRACES` entries (200) so the Routing page can
+/// show real recent hits without unbounded growth.
+#[derive(Debug, Clone, Default)]
+pub struct RoutingTraceBuffer {
+    traces: std::collections::VecDeque<RoutingTrace>,
+}
+
+impl RoutingTraceBuffer {
+    /// Capacity of the buffer.
+    pub const MAX: usize = 200;
+
+    /// Record one trace, dropping the oldest when full.
+    pub fn record(&mut self, trace: RoutingTrace) {
+        if self.traces.len() >= Self::MAX {
+            self.traces.pop_front();
+        }
+        self.traces.push_back(trace);
+    }
+
+    /// Most recent traces, newest first.
+    pub fn recent(&self) -> Vec<RoutingTrace> {
+        self.traces.iter().rev().cloned().collect()
+    }
+
+    /// Number of stored traces.
+    pub fn len(&self) -> usize {
+        self.traces.len()
+    }
+
+    /// Whether the buffer is empty.
+    pub fn is_empty(&self) -> bool {
+        self.traces.is_empty()
+    }
+}
+
+/// Optional SQLite persistence for settled usage rows (`usage_records`).
+#[derive(Debug, Clone)]
+pub struct UsagePersister {
+    inner: Arc<std::sync::Mutex<Option<Database>>>,
+}
+
+impl UsagePersister {
+    /// Open `<config_dir>/usage.db` for WAL writes.
+    pub fn open(config_dir: &Path) -> Self {
+        let db = Database::open(&config_dir.join("usage.db")).ok();
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(db)),
+        }
+    }
+
+    /// Insert one settled usage row; never panics on IO failure.
+    pub fn record(&self, record: &UsageRecord) {
+        if let Ok(guard) = self.inner.lock()
+            && let Some(database) = guard.as_ref()
+        {
+            let _ = database.insert_usage(record);
+        }
+    }
+}
+
+/// Convert `settings.json` redaction flags into a `MaskingConfig`.
+pub fn masking_config_from_settings(settings: &Settings) -> MaskingConfig {
+    let off = settings.masking_off.unwrap_or(false);
+    let custom = settings
+        .redact_rules
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|rule| {
+            let pattern = rule.regex.as_deref().unwrap_or("").trim().to_string();
+            if pattern.is_empty() {
+                return None;
+            }
+            let kind = rule
+                .kind
+                .clone()
+                .or_else(|| rule.prefix.clone())
+                .unwrap_or_else(|| "CUSTOM".to_string());
+            Some(CustomRule {
+                id: kind.to_ascii_lowercase(),
+                name: kind.clone(),
+                pattern,
+                kind,
+                enabled: !off,
+            })
+        })
+        .collect();
+    MaskingConfig {
+        secrets: !off && settings.redact.unwrap_or(false),
+        personal: !off && settings.redact_personal.unwrap_or(false),
+        words: if off {
+            Vec::new()
+        } else {
+            settings.redact_words.clone().unwrap_or_default()
+        },
+        words_any_case: settings.redact_words_any_case.unwrap_or(false),
+        rules: custom,
+        salt: "magpie-rs-gateway".to_string(),
+    }
+}
+
 /// Shared gateway state.
 pub struct GatewayState {
     runtime: RwLock<Arc<RuntimeConfig>>,
@@ -200,12 +358,18 @@ pub struct GatewayState {
     pub started_at: Instant,
     /// Config directory this state was loaded from, if any.
     pub config_dir: Option<std::path::PathBuf>,
+    /// Bounded recent-routing trace buffer (no payload text).
+    pub traces: Mutex<RoutingTraceBuffer>,
     /// moka cache: provider_id:model -> effective price-rate multiplier.
     pub pricing_cache: Cache<String, f64>,
     /// moka cache: endpoint:model -> ordered active routing candidates.
     pub active_cache: Cache<String, Vec<Candidate>>,
     /// Last observed config-file fingerprint used to invalidate hot caches.
     config_stamp: Mutex<Option<u64>>,
+    /// Masking engine rebuilt on settings reload (masking + hit counters).
+    pub masker: RwLock<MaskingEngine>,
+    /// Optional SQLite persistence for settled usage rows (`usage_records`).
+    pub persister: Option<UsagePersister>,
 }
 
 impl GatewayState {
@@ -216,6 +380,7 @@ impl GatewayState {
         caller_keys: Vec<CallerKey>,
         breaker_config: BreakerConfig,
     ) -> Self {
+        let settings_clone_for_masker = settings.clone();
         let runtime = Arc::new(RuntimeConfig::build(settings, providers));
         let authorizer = Arc::new(Authorizer::new(AuthPolicy::from_settings(
             &runtime.settings,
@@ -239,10 +404,54 @@ impl GatewayState {
             upstream: UpstreamClient::new(Duration::from_secs(600)),
             started_at: Instant::now(),
             config_dir: None,
+            traces: Mutex::new(RoutingTraceBuffer::default()),
             pricing_cache,
             active_cache,
             config_stamp: Mutex::new(None),
+            masker: RwLock::new(
+                MaskingEngine::new(masking_config_from_settings(&settings_clone_for_masker))
+                    .unwrap_or_else(|_| fallback_masker()),
+            ),
+            persister: None,
         }
+    }
+
+    /// Record a routing trace without storing any payload text.
+    pub fn record_trace(&self, trace: RoutingTrace) {
+        if let Ok(mut guard) = self.traces.lock() {
+            guard.record(trace);
+        }
+    }
+
+    /// Recent routing traces, newest first.
+    pub fn recent_traces(&self) -> Vec<RoutingTrace> {
+        self.traces
+            .lock()
+            .map(|guard| guard.recent())
+            .unwrap_or_default()
+    }
+
+    /// Config directory this state was loaded from, if any.
+    pub fn config_dir_path(&self) -> Option<std::path::PathBuf> {
+        self.config_dir.clone()
+    }
+
+    /// Current masking engine handle.
+    pub fn masker(&self) -> MaskingEngine {
+        self.masker
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// Masking hit statistics (counts + distinct in-memory placeholders).
+    pub fn mask_stats(&self) -> MaskStats {
+        self.masker().stats()
+    }
+
+    /// Number of stored trace rows.
+    pub fn trace_buffer_len(&self) -> usize {
+        self.traces.lock().map(|guard| guard.len()).unwrap_or(0)
     }
 
     /// Load `settings.json`, `providers.json` and `caller-keys.json` from
@@ -252,6 +461,7 @@ impl GatewayState {
         let mut state =
             Self::from_parts(settings, providers, caller_keys, BreakerConfig::default());
         state.config_dir = Some(dir.to_path_buf());
+        state.persister = Some(UsagePersister::open(dir));
         let stamp = state.config_fingerprint();
         *state
             .config_stamp
@@ -327,6 +537,12 @@ impl GatewayState {
             return Ok(false);
         };
         let (settings, providers, caller_keys) = load_runtime_files(dir)?;
+        if let Ok(next_masker) = MaskingEngine::new(masking_config_from_settings(&settings)) {
+            *self
+                .masker
+                .write()
+                .unwrap_or_else(|error| error.into_inner()) = next_masker;
+        }
         let authorizer = Arc::new(Authorizer::new(AuthPolicy::from_settings(
             &settings,
             caller_keys,
@@ -1072,10 +1288,36 @@ async fn proxy_inner(
         })
         .await;
 
+    // Phase 4 masking: mask secrets/PII/words before forwarding to the vendor
+    // and restore them on the way back. Never blocks forwarding on error.
+    let request_masker = state.masker();
+    if request_masker.config().enabled() {
+        let masked_count = mask_json_strings(&request_masker, &mut body_json);
+        if masked_count > 0 {
+            hook_ctx.body = body_json.clone();
+        }
+    }
     let candidates = state.candidates_for(endpoint, &requested_model);
     if candidates.is_empty() {
         return Err(GatewayError::NoAccount(requested_model));
     }
+    state.record_trace(RoutingTrace {
+        request_id: request_id.clone(),
+        ts_ms: now_ms(),
+        model: requested_model.clone(),
+        endpoint: endpoint.label().to_string(),
+        account: candidates.first().map_or_else(
+            || "none".to_string(),
+            |candidate| candidate.account.id.clone(),
+        ),
+        provider: candidates.first().map_or_else(
+            || "".to_string(),
+            |candidate| candidate.account.provider_id.clone(),
+        ),
+        status: None,
+        total_tokens: 0,
+        circuit_opened: false,
+    });
     let provider_ids = state.provider_ids();
     let wants_stream = endpoint.wants_stream(&body_json);
     let key_id = auth.key_id.clone().unwrap_or_else(|| "local".to_string());
@@ -1201,6 +1443,11 @@ async fn proxy_inner(
                                 &attempt.bare_model,
                             ),
                             finished: false,
+                            key_id: Some(key_id.clone()),
+                            model: attempt.bare_model.clone(),
+                            provider_id: Some(attempt.candidate.account.provider_id.clone()),
+                            persister: state.persister.clone(),
+                            trace_state: state.clone(),
                         };
                         let body_stream =
                             futures::stream::unfold(stream_state, |mut stream_state| async move {
@@ -1236,10 +1483,14 @@ async fn proxy_inner(
                     if let Some(observed) = usage_for_protocol(attempt.candidate.protocol, &value) {
                         usage.merge(observed);
                     }
+                    let mut response_value = value.clone();
+                    if request_masker.config().enabled() {
+                        restore_json_strings(&request_masker, &mut response_value);
+                    }
                     let converted = match convert_response(
                         endpoint,
                         attempt.candidate.protocol,
-                        &value,
+                        &response_value,
                         &attempt.bare_model,
                     ) {
                         Ok(converted) => converted,
@@ -1256,6 +1507,35 @@ async fn proxy_inner(
                     guard.record_cost(price_rate * (total_tokens as f64) / 1_000_000.0);
                     guard.record_usage(usage);
                     guard.settle();
+                    if let Some(persister) = state.persister.as_ref() {
+                        persister.record(&UsageRecord {
+                            ts_ms: now_ms(),
+                            provider_id: Some(attempt.candidate.account.provider_id.clone()),
+                            model: Some(attempt.bare_model.clone()),
+                            protocol: Some(endpoint.label().to_string()),
+                            caller_key_id: Some(key_id.clone()),
+                            prompt_tokens: usage.prompt_tokens as i64,
+                            completion_tokens: usage.completion_tokens as i64,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            total_tokens: total_tokens as i64,
+                            cost_usd: price_rate * (total_tokens as f64) / 1_000_000.0,
+                            status: Some(status as i64),
+                            stream: false,
+                            latency_ms: None,
+                        });
+                    }
+                    state.record_trace(RoutingTrace {
+                        request_id: request_id.clone(),
+                        ts_ms: now_ms(),
+                        model: requested_model.clone(),
+                        endpoint: endpoint.label().to_string(),
+                        account: attempt.candidate.account.id.clone(),
+                        provider: attempt.candidate.account.provider_id.clone(),
+                        status: Some(status),
+                        total_tokens,
+                        circuit_opened: false,
+                    });
                     let _ = state.hook.on_response(&hook_ctx, status).await;
                     let _ = state
                         .hook
@@ -1308,6 +1588,17 @@ async fn proxy_inner(
                 }
                 guard.release();
                 let _ = state.hook.on_response(&hook_ctx, status).await;
+                state.record_trace(RoutingTrace {
+                    request_id: request_id.clone(),
+                    ts_ms: now_ms(),
+                    model: requested_model.clone(),
+                    endpoint: endpoint.label().to_string(),
+                    account: attempt.candidate.account.id.clone(),
+                    provider: attempt.candidate.account.provider_id.clone(),
+                    status: Some(status),
+                    total_tokens: 0,
+                    circuit_opened: false,
+                });
                 return Ok(raw_response(status, content_type.as_deref(), bytes));
             }
             Err(error) => {
@@ -1330,6 +1621,26 @@ async fn proxy_inner(
     }
 
     guard.release();
+    let circuit_opened = last_error
+        .as_ref()
+        .is_some_and(|error| matches!(error, GatewayError::CircuitOpen(_)));
+    state.record_trace(RoutingTrace {
+        request_id: request_id.clone(),
+        ts_ms: now_ms(),
+        model: requested_model.clone(),
+        endpoint: endpoint.label().to_string(),
+        account: last_candidate.as_ref().map_or_else(
+            || "none".to_string(),
+            |candidate| candidate.candidate.account.id.clone(),
+        ),
+        provider: last_candidate.as_ref().map_or_else(
+            || "".to_string(),
+            |candidate| candidate.candidate.account.provider_id.clone(),
+        ),
+        status: None,
+        total_tokens: 0,
+        circuit_opened,
+    });
     Err(last_error.unwrap_or(GatewayError::NoAccount(requested_model)))
 }
 
@@ -1346,6 +1657,11 @@ struct StreamState {
     status: u16,
     price_rate: f64,
     finished: bool,
+    key_id: Option<String>,
+    model: String,
+    provider_id: Option<String>,
+    persister: Option<UsagePersister>,
+    trace_state: Arc<GatewayState>,
 }
 
 impl StreamState {
@@ -1430,6 +1746,37 @@ impl StreamState {
             }
         }
         let _ = self.hook.on_response(&self.hook_ctx, self.status).await;
+        if success {
+            if let Some(persister) = self.persister.as_ref() {
+                persister.record(&UsageRecord {
+                    ts_ms: now_ms(),
+                    provider_id: self.provider_id.clone(),
+                    model: Some(self.model.clone()),
+                    protocol: Some(format!("{:?}", self.usage_protocol)),
+                    caller_key_id: self.key_id.clone(),
+                    prompt_tokens: self.usage.prompt_tokens as i64,
+                    completion_tokens: self.usage.completion_tokens as i64,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    total_tokens: total_tokens as i64,
+                    cost_usd: self.price_rate * (total_tokens as f64) / 1_000_000.0,
+                    status: Some(self.status as i64),
+                    stream: true,
+                    latency_ms: None,
+                });
+            }
+            self.trace_state.record_trace(RoutingTrace {
+                request_id: self.hook_ctx.request_id.clone(),
+                ts_ms: now_ms(),
+                model: self.model.clone(),
+                endpoint: format!("{:?}", self.usage_protocol),
+                account: "stream".to_string(),
+                provider: self.provider_id.clone().unwrap_or_default(),
+                status: Some(self.status),
+                total_tokens,
+                circuit_opened: false,
+            });
+        }
         let _ = self
             .hook
             .on_event(&HookEvent::ResponseFinished {
@@ -1624,5 +1971,51 @@ mod tests {
             .authorize_presented(Some("s1"), true)
             .expect("new key accepted after reload");
         assert_eq!(ctx.key_id.as_deref(), Some("k1"));
+    }
+
+    #[test]
+    fn routing_trace_buffer_is_bounded_and_redacted() {
+        let mut buffer = RoutingTraceBuffer::default();
+        assert!(buffer.is_empty());
+        for index in 0..250u32 {
+            buffer.record(RoutingTrace {
+                request_id: format!("req-{index}"),
+                ts_ms: 1_700_000_000_000 + index as i64,
+                model: "gpt-4o".to_string(),
+                endpoint: "chat".to_string(),
+                account: "provider#key".to_string(),
+                provider: "provider".to_string(),
+                status: Some(200),
+                total_tokens: 10,
+                circuit_opened: index == 249,
+            });
+        }
+        let recent = buffer.recent();
+        assert_eq!(recent.len(), RoutingTraceBuffer::MAX);
+        assert_eq!(recent.len(), 200);
+        // Newest first, and the oldest entries dropped.
+        assert_eq!(recent[0].request_id, "req-249");
+        assert!(recent.iter().all(|trace| trace.request_id != "req-0"));
+        let state = GatewayState::from_parts(
+            Settings::default(),
+            ProvidersConfig::default(),
+            Vec::new(),
+            BreakerConfig::default(),
+        );
+        state.record_trace(RoutingTrace {
+            request_id: "req-x".to_string(),
+            ts_ms: 1,
+            model: "m".to_string(),
+            endpoint: "chat".to_string(),
+            account: "a".to_string(),
+            provider: "p".to_string(),
+            status: Some(200),
+            total_tokens: 1,
+            circuit_opened: false,
+        });
+        assert_eq!(state.recent_traces().len(), 1);
+        // A trace never carries a request body or key material.
+        let trace = state.recent_traces().remove(0);
+        assert!(!format!("{trace:?}").contains("body"));
     }
 }

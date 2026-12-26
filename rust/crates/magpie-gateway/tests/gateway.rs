@@ -1190,3 +1190,216 @@ fn _router_type_check() -> Router<Arc<AtomicUsize>> {
 async fn _state_extractor(State(value): State<Arc<AtomicUsize>>) -> String {
     value.load(Ordering::SeqCst).to_string()
 }
+
+#[tokio::test]
+async fn gateway_masks_secrets_before_upstream_restores_response_and_persists_usage() {
+    use magpie_gateway::server::masking_config_from_settings;
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_for_handler = captured.clone();
+    let upstream_router = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let captured = captured_for_handler.clone();
+            async move {
+                if let Ok(mut guard) = captured.lock() {
+                    guard.push(body.to_string());
+                }
+                let content = body
+                    .get("messages")
+                    .and_then(|m| m.as_array())
+                    .and_then(|items| items.last())
+                    .and_then(|item| item.get("content"))
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("");
+                Json(serde_json::json!({
+                    "id": "chatcmpl-mask",
+                    "object": "chat.completion",
+                    "created": 1_700_000_000,
+                    "model": "gpt-4o",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": content },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {
+                        "prompt_tokens": 30,
+                        "completion_tokens": 20,
+                        "total_tokens": 50
+                    }
+                }))
+            }
+        }),
+    );
+    let (upstream_url, upstream_task) = spawn(upstream_router).await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("providers.json"),
+        serde_json::json!({
+            "providers": [{
+                "id": "mask-prov",
+                "name": "MaskProvider",
+                "chat": format!("{upstream_url}/v1"),
+                "key": "provider-secret-key",
+                "models": ["gpt-4o"]
+            }]
+        })
+        .to_string(),
+    )
+    .expect("write providers");
+    std::fs::write(
+        dir.path().join("settings.json"),
+        serde_json::json!({
+            "port": 13425,
+            "redact": true,
+            "redactPersonal": true,
+            "redactWords": ["Nightjar"],
+            "callerKeyAuth": false
+        })
+        .to_string(),
+    )
+    .expect("write settings");
+    std::fs::write(dir.path().join("caller-keys.json"), "[]\n").expect("write keys");
+
+    let state = Arc::new(GatewayState::from_config_dir(dir.path()).expect("gateway state"));
+    let disk_settings =
+        magpie_core::load_settings(&dir.path().join("settings.json")).expect("load settings");
+    let engine_cfg = masking_config_from_settings(&disk_settings);
+    assert!(engine_cfg.secrets);
+    assert!(state.masker().config().secrets);
+    assert!(state.masker().config().personal);
+
+    let (gateway_url, gateway_task) = spawn_gateway(state.clone()).await;
+    let secret = concat!("sk-", "abcdefghijklmnopqrstuvwxyz012345");
+    let secret_marker = secret; // synthetic test token
+    let body = serde_json::json!({
+        "model": "gpt-4o",
+        "messages": [{
+            "role": "user",
+            "content": format!("key is {secret} and email is alice@example.com and project is Nightjar")
+        }]
+    });
+    let client = reqwest::Client::new();
+    let response = client
+        .post(format!("{gateway_url}/v1/chat/completions"))
+        .json(&body)
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.status(), 200);
+    let reply: serde_json::Value = response.json().await.expect("json");
+    let reply_text = reply
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("message"))
+        .and_then(|msg| msg.get("content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    // Upstream must never see the raw secret, email or user word.
+    let seen = captured.lock().expect("captured").join("\n");
+    assert!(!seen.is_empty(), "upstream must have received a request");
+    assert!(
+        !seen.contains(secret_marker),
+        "upstream saw raw API key: {seen}"
+    );
+    assert!(
+        !seen.contains("alice@example.com"),
+        "upstream saw raw email: {seen}"
+    );
+    assert!(!seen.contains("Nightjar"), "upstream saw raw word: {seen}");
+    assert!(seen.contains("{{API_KEY_") && seen.contains("{{EMAIL_") && seen.contains("{{WORD_"));
+
+    // Client receives the restored original values.
+    assert!(
+        reply_text.contains(secret),
+        "response was not restored: {reply_text}"
+    );
+    assert!(
+        reply_text.contains("alice@example.com"),
+        "email not restored: {reply_text}"
+    );
+    assert!(
+        reply_text.contains("Nightjar"),
+        "word not restored: {reply_text}"
+    );
+
+    // Masking stats and routing traces are populated.
+    assert!(state.mask_stats().total >= 3);
+    assert!(
+        state
+            .recent_traces()
+            .iter()
+            .any(|trace| trace.status == Some(200))
+    );
+    let _ = state.trace_buffer_len();
+
+    // Durable SQLite usage_records got a settled row.
+    let db = magpie_storage::Database::open(&dir.path().join("usage.db")).expect("open usage db");
+    assert_eq!(db.usage_count().expect("count"), 1);
+    let total_tokens: i64 = db
+        .conn()
+        .query_row(
+            "SELECT total_tokens FROM usage_records LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("tokens");
+    assert_eq!(total_tokens, 50);
+
+    gateway_task.abort();
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn routing_trace_buffer_is_bounded_over_many_requests() {
+    let upstream_router = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(serde_json::json!({
+                "id": "chatcmpl-x",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "m",
+                "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+            }))
+        }),
+    );
+    let (upstream_url, upstream_task) = spawn(upstream_router).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("providers.json"),
+        serde_json::json!({
+            "providers": [{ "id": "p", "chat": format!("{upstream_url}/v1"), "models": ["m"] }]
+        })
+        .to_string(),
+    )
+    .expect("write providers");
+    std::fs::write(dir.path().join("settings.json"), "{\"port\":13425}\n").expect("settings");
+    std::fs::write(dir.path().join("caller-keys.json"), "[]\n").expect("keys");
+    let state = Arc::new(GatewayState::from_config_dir(dir.path()).expect("state"));
+    let (gateway_url, gateway_task) = spawn_gateway(state.clone()).await;
+    let client = reqwest::Client::new();
+    for _ in 0..40 {
+        let response = client
+            .post(format!("{gateway_url}/v1/chat/completions"))
+            .json(
+                &serde_json::json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 200);
+    }
+    // Requests in the latest window only append to the bounded ring buffer.
+    let traces = state.recent_traces();
+    assert!(traces.len() <= 200);
+    assert!(traces.iter().any(|t| t.total_tokens == 2));
+    let db = magpie_storage::Database::open(&dir.path().join("usage.db")).expect("db");
+    assert_eq!(db.usage_count().expect("count"), 40);
+    gateway_task.abort();
+    upstream_task.abort();
+}
