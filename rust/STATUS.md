@@ -1,7 +1,19 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 5 最终全量验收通过（CI run `51935275623` success；现役切换待用户明确批准）**
+> 最后更新：2026-12-26 · 当前阶段：**Phase 6 UI 1:1 像素复刻整改完成（本地门禁与像素校准全绿，待提交后 CI 回填；现役切换待用户明确批准）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
+
+## Phase 6 交付清单（本地门禁全绿，待提交后 CI 回填）
+
+- [x] 原版参考图：方式 A 无头 Chrome + 合成 mock（不连 3425/真实配置），`scratch/phase6_ref/` 26 张 1180×760（Light/Dark × 12 视图 + settings）
+- [x] 侧边栏 Quiet Surface：212px `var(--bg)` + 右侧 1px 线、无四边框；顶部 `#bird` SVG；12 个 `nav-ic` SVG 替换 Unicode 符号；30px 无框导航行（hover `--pill`、选中 `--card`+石墨 `--mark`）；分组 11px/1.4、统一 14px 顶距，Insights 移至 Usage 前，Skydive 默认隐藏；底部 `.side-foot` 设置行（齿轮）+ `.side-gw` 网关行（7px 点）+ 设置展开子导航
+- [x] 顶栏/页头：46px 仅底部细线，面包屑取代大标题，右侧仅 toggle/同步/齿轮图标钮；正文 padding 对齐 `.view`（3px 12px 4px）；供应商页搜索与操作同行；KPI 改无框统计块
+- [x] 头像与品牌图标：加载优先品牌 SVG（DeepSeek 彩色不强制单色），32px 盒双轴居中，字母头像居中修复
+- [x] 文案收口：`uilang.rs` 新增 129 键（总数 253），清除 `Phase 4 backend pending` 等过期文案与全部硬编码英文（专有名词保留）
+- [x] 像素校准：`pixel_align.rs` + `scratch/check_ui_align.py` 两轮迭代，18/18 导航墨迹带 `|Δy| ≤ 1.02px`、DeepSeek 自身居中 `|Δx| ≤ 0.79px`/`|Δy| ≤ 0.67px`，报告 `scratch/phase6_align_report.txt` 为 ALL PASS；并排对比 26 张 `scratch/phase6_compare/`
+- [x] 隔离内存回归：托盘 `top MEM 11M` / footprint `11 MB`、GUI `top MEM 33M` / footprint `33 MB`、VRAM delta 0、WebKit 0、release 二进制 13.55 MiB
+- [x] 本地门禁：`secret-scan` 140 files / 0 findings、`fmt`、`clippy -D warnings`、`cargo test --workspace --locked`（29 suites / 238 passed / 0 failed）、`wgpu` 空、零自有 `unsafe`、Go 基线 0 改动、文档重生成无 diff
+- [ ] CI run 与 Artifact 校验（提交后回填本节与 CI 表）
 
 ## Phase 5 交付清单（CI run `51935275623` success，commit `680bccea6`）
 

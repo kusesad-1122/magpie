@@ -17,6 +17,12 @@ pub const DEFAULT_ICON_CACHE_CAPACITY: usize = 32;
 #[folder = "../../../internal/gui/assets/icons/"]
 struct EmbeddedIcons;
 
+/// Navigation/chrome icons extracted verbatim from `index.html`
+/// (`#bird`, the 12 `nav-ic` glyphs, the settings gear, sync and sidebar toggle).
+#[derive(RustEmbed)]
+#[folder = "assets/nav/"]
+struct NavIcons;
+
 /// Number of SVG assets available without loading or decoding them.
 pub fn available_icon_count() -> usize {
     EmbeddedIcons::iter()
@@ -91,6 +97,54 @@ impl IconCache {
     /// Borrow a cached handle without changing recency (used by `view`).
     pub fn peek(&self, name: &str) -> Option<Handle> {
         self.entries.get(name).map(|entry| entry.handle.clone())
+    }
+
+    /// Borrow a cached navigation/chrome icon without changing recency.
+    pub fn peek_nav(&self, name: &str) -> Option<Handle> {
+        self.entries
+            .get(&format!("nav/{name}.svg"))
+            .map(|entry| entry.handle.clone())
+    }
+
+    /// Load a navigation/chrome icon lazily by short name (`agents`, `bird`,
+    /// `gear`, `sync`, `toggle`, ...). Shares the bounded LRU cache with brand
+    /// icons under a `nav/` key prefix; unsafe names are rejected.
+    pub fn get_nav(&mut self, name: &str) -> Option<Handle> {
+        let key = format!("nav/{name}.svg");
+        if let Some(handle) = self.touch(&key) {
+            return Some(handle);
+        }
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return None;
+        }
+        let asset = NavIcons::get(&format!("{name}.svg"))?;
+        let bytes = asset.data.into_owned();
+        let byte_len = bytes.len();
+        if self.entries.len() >= self.capacity {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())?;
+            self.entries.remove(&victim);
+            self.evictions += 1;
+        }
+        self.clock = self.clock.wrapping_add(1);
+        let handle = Handle::from_memory(bytes);
+        self.entries.insert(
+            key,
+            CachedIcon {
+                handle: handle.clone(),
+                bytes: byte_len,
+                last_used: self.clock,
+            },
+        );
+        self.loads += 1;
+        Some(handle)
     }
 
     /// Return an existing handle and mark it most-recently-used.

@@ -303,6 +303,36 @@ impl DesktopUiState {
 
     fn preload_view_icons(&mut self) {
         self.icons.get("magpie.svg");
+        for fallback in [
+            "deepseek-color.svg",
+            "openai.svg",
+            "anthropic.svg",
+            "github.svg",
+            "google-color.svg",
+            "meta-color.svg",
+        ] {
+            self.icons.get(fallback);
+        }
+        for name in [
+            "agents",
+            "sessions",
+            "library",
+            "artifacts",
+            "providers",
+            "routing",
+            "groups",
+            "gateway",
+            "usage",
+            "masking",
+            "plugins",
+            "skydive",
+            "bird",
+            "gear",
+            "sync",
+            "toggle",
+        ] {
+            self.icons.get_nav(name);
+        }
         if self.view == View::Providers {
             let names: Vec<String> = self
                 .snapshot
@@ -2156,26 +2186,18 @@ fn button_style(
         } else if active {
             (color(palette.sel), color(palette.fg), color(palette.line))
         } else if hovered {
-            (
-                color(palette.pill_hover),
-                color(palette.fg),
-                color(palette.line),
-            )
+            (color(palette.pill), color(palette.fg), color(palette.pill))
         } else {
-            (
-                color(palette.card),
-                color(palette.fg_2),
-                color(palette.line),
-            )
+            (color(palette.fg), color(palette.fg_2), color(palette.fg))
         };
         button::Style {
-            background: Some(Background::Color(
-                if matches!(status, button::Status::Disabled) {
-                    color(palette.pill)
-                } else {
-                    background
-                },
-            )),
+            background: if matches!(status, button::Status::Disabled) {
+                Some(Background::Color(color(palette.pill)))
+            } else if !primary && !active && !hovered {
+                None
+            } else {
+                Some(Background::Color(background))
+            },
             text_color: if matches!(status, button::Status::Disabled) {
                 color(palette.muted)
             } else {
@@ -2183,7 +2205,11 @@ fn button_style(
             },
             border: Border {
                 color: border_color,
-                width: 1.0,
+                width: if !primary && !active && !hovered {
+                    0.0
+                } else {
+                    1.0
+                },
                 radius: 7.0.into(),
             },
             shadow: if primary {
@@ -2254,10 +2280,18 @@ fn badge<'a>(
     palette: SemanticPalette,
 ) -> Element<'a, Message> {
     let label = label.into();
-    container(text(label).size(10.5).color(color(foreground)))
-        .padding(Padding::from([2.0, 8.0]))
-        .style(pill_style(palette, background, foreground))
-        .into()
+    container(
+        text(label)
+            .size(10.5)
+            .line_height(1.15)
+            .color(color(foreground)),
+    )
+    .height(Length::Fixed(22.0))
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .padding(Padding::from([0.0, 8.0]))
+    .style(pill_style(palette, background, foreground))
+    .into()
 }
 
 fn primary_button<'a>(
@@ -2289,7 +2323,8 @@ fn secondary_button<'a>(
 
 fn section_label<'a>(label: &'a str, palette: SemanticPalette) -> Element<'a, Message> {
     text(label)
-        .size(10.5)
+        .size(11.0)
+        .line_height(1.4)
         .font(Font {
             weight: iced::font::Weight::Semibold,
             ..Font::DEFAULT
@@ -2303,20 +2338,25 @@ fn empty_state<'a>(
     body: impl Into<String>,
     palette: SemanticPalette,
 ) -> Element<'a, Message> {
-    ui_card(
+    container(
         column![
-            text(title.into()).size(14).color(color(palette.fg)),
+            text(title.into())
+                .size(14)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .color(color(palette.fg)),
             text(body.into()).size(12).color(color(palette.muted)),
-            secondary_button(
-                tr(Language::En, TextKey::PendingBackend),
-                None,
-                false,
-                palette
-            ),
         ]
-        .spacing(8),
-        palette,
+        .spacing(6)
+        .align_x(Alignment::Center),
     )
+    .width(Length::Fill)
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .padding(Padding::from([28.0, 16.0]))
+    .into()
 }
 
 fn render_window(ui: &DesktopUiState, system_is_dark: bool) -> Element<'_, Message> {
@@ -2336,86 +2376,433 @@ fn render_window(ui: &DesktopUiState, system_is_dark: bool) -> Element<'_, Messa
         .into()
 }
 
-fn sidebar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
-    let lang = ui.lang();
-    let mut nav = column![
-        row![
-            text("●").size(12).color(color(palette.accent)),
-            text("magpie").size(15).font(Font {
-                weight: iced::font::Weight::Bold,
-                ..Font::DEFAULT
-            }),
-            text("native").size(10).color(color(palette.muted)),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center),
-        space::vertical().height(12),
-    ]
-    .spacing(2);
-    for view in View::ALL {
-        if view == View::Skydive {
-            nav = nav.push(space::vertical().height(5));
-        }
-        if view == View::Sessions {
-            nav = nav.push(nav_group(TextKey::MyData, lang, palette));
-        } else if view == View::Providers {
-            nav = nav.push(nav_group(TextKey::MyModels, lang, palette));
-        } else if view == View::Gateway {
-            nav = nav.push(nav_group(TextKey::Insights, lang, palette));
-        } else if view == View::Plugins {
-            nav = nav.push(nav_group(TextKey::Extend, lang, palette));
-        }
-        nav = nav.push(nav_button(ui, view, palette));
+fn nav_icon_name(view: View) -> &'static str {
+    match view {
+        View::Agents => "agents",
+        View::Sessions => "sessions",
+        View::Library => "library",
+        View::Artifacts => "artifacts",
+        View::Providers => "providers",
+        View::Routing => "routing",
+        View::Groups => "groups",
+        View::Gateway => "gateway",
+        View::Usage => "usage",
+        View::Masking => "masking",
+        View::Plugins => "plugins",
+        View::Skydive => "skydive",
     }
-    let settings = secondary_button(
-        tr(lang, TextKey::Settings),
-        Some(Message::OpenSettings(SettingsTab::General)),
-        ui.settings_open,
-        palette,
-    );
-    let footer = column![
-        space::vertical().height(Length::Fill),
-        container(settings).width(Length::Fill),
-    ]
-    .height(Length::Fill);
-    container(
-        column![
-            container(nav).padding(Padding {
-                top: 24.0,
-                right: 10.0,
-                bottom: 8.0,
-                left: 10.0,
-            }),
-            footer
-        ]
-        .height(Length::Fill),
+}
+
+fn nav_button_style(
+    palette: SemanticPalette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, border_color, border_width) = if active {
+            (Some(color(palette.card)), color(palette.line), 1.0)
+        } else if hovered {
+            (Some(color(palette.pill)), color(palette.pill), 0.0)
+        } else {
+            (None, color(palette.fg), 0.0)
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: color(if active { palette.fg } else { palette.fg_2 }),
+            border: Border {
+                color: border_color,
+                width: border_width,
+                radius: 7.0.into(),
+            },
+            shadow: if active {
+                Shadow {
+                    color: alpha(Color::BLACK, 0.08),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 2.0,
+                }
+            } else {
+                Shadow::default()
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+fn icon_button_style(
+    palette: SemanticPalette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if active || hovered {
+            Some(color(palette.pill))
+        } else {
+            None
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: color(if active { palette.fg } else { palette.muted }),
+            border: Border {
+                radius: 7.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+fn icon_button<'a>(
+    handle: iced::widget::svg::Handle,
+    size: f32,
+    message: Option<Message>,
+    palette: SemanticPalette,
+    active: bool,
+) -> Element<'a, Message> {
+    let tint = if active { palette.mark } else { palette.muted };
+    button(
+        container(
+            svg::Svg::new(handle)
+                .width(size)
+                .height(size)
+                .style(move |_, _| svg::Style {
+                    color: Some(color(tint)),
+                }),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center),
     )
-    .width(Length::Fixed(SIDEBAR_WIDTH))
-    .height(Length::Fill)
-    .padding(Padding {
-        top: 0.0,
-        right: 8.0,
-        bottom: 10.0,
-        left: 8.0,
-    })
-    .style(move |_| container::Style {
-        background: Some(Background::Color(color(palette.card_2))),
-        border: Border {
-            color: color(palette.line),
-            width: 1.0,
-            ..Border::default()
-        },
-        ..container::Style::default()
-    })
+    .width(Length::Fixed(26.0))
+    .height(Length::Fixed(26.0))
+    .padding(0)
+    .on_press_maybe(message)
+    .style(icon_button_style(palette, active))
     .into()
 }
 
-fn nav_group<'a>(key: TextKey, lang: Language, palette: SemanticPalette) -> Element<'a, Message> {
+fn nav_svg<'a>(
+    ui: &'a DesktopUiState,
+    name: &str,
+    size: f32,
+    tint: &'static str,
+) -> Element<'a, Message> {
+    match ui.icons.peek_nav(name) {
+        Some(handle) => svg::Svg::new(handle)
+            .width(size)
+            .height(size)
+            .style(move |_, _| svg::Style {
+                color: Some(color(tint)),
+            })
+            .into(),
+        None => space::horizontal()
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .into(),
+    }
+}
+
+/// Center a label inside a fill-height row container (sidebar rows, foot rows).
+fn centered_row<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Start)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn sidebar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let mut nav = column![].spacing(1);
+    for view in View::ALL {
+        if view == View::Skydive {
+            continue;
+        }
+        if view == View::Sessions {
+            nav = nav.push(nav_group(TextKey::MyData, lang, palette, true));
+        } else if view == View::Providers {
+            nav = nav.push(nav_group(TextKey::MyModels, lang, palette, false));
+        } else if view == View::Usage {
+            nav = nav.push(nav_group(TextKey::Insights, lang, palette, false));
+        } else if view == View::Plugins {
+            nav = nav.push(nav_group(TextKey::Extend, lang, palette, false));
+        }
+        nav = nav.push(nav_button(ui, view, palette));
+    }
+
+    // Settings sub-navigation, shown above the foot's Settings row (.nav-sub).
+    let settings_sub = if ui.settings_open {
+        let mut tabs = column![].spacing(1);
+        for tab in SettingsTab::ALL {
+            let selected = ui.settings_tab == tab;
+            tabs = tabs.push(
+                button(centered_row(
+                    text(tr(lang, tab.key()))
+                        .size(12.5)
+                        .line_height(1.15)
+                        .color(color(if selected { palette.fg } else { palette.ctl_fg }))
+                        .font(if selected {
+                            Font {
+                                weight: iced::font::Weight::Medium,
+                                ..Font::DEFAULT
+                            }
+                        } else {
+                            Font::DEFAULT
+                        })
+                        .into(),
+                ))
+                .width(Length::Fill)
+                .height(Length::Fixed(26.0))
+                .padding(Padding::from([0.0, 10.0]))
+                .on_press(Message::OpenSettings(tab))
+                .style({
+                    move |_, status| {
+                        let hovered =
+                            matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: if selected {
+                                Some(Background::Color(color(palette.card)))
+                            } else if hovered {
+                                Some(Background::Color(color(palette.pill)))
+                            } else {
+                                None
+                            },
+                            text_color: color(if selected { palette.fg } else { palette.ctl_fg }),
+                            border: Border {
+                                radius: 6.0.into(),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }
+                    }
+                }),
+            );
+        }
+        Element::from(
+            row![
+                container(space::vertical())
+                    .width(Length::Fixed(1.0))
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(color(palette.line))),
+                        ..container::Style::default()
+                    }),
+                tabs,
+            ]
+            .spacing(8)
+            .padding(Padding {
+                top: 4.0,
+                right: 0.0,
+                bottom: 2.0,
+                left: 16.0,
+            }),
+        )
+    } else {
+        Element::from(column![].height(Length::Fixed(0.0)))
+    };
+
+    let settings_row = button(centered_row(
+        row![
+            nav_svg(
+                ui,
+                "gear",
+                15.0,
+                if ui.settings_open {
+                    palette.mark
+                } else {
+                    palette.muted
+                }
+            ),
+            text(tr(lang, TextKey::Settings))
+                .size(13)
+                .line_height(1.15)
+                .color(color(if ui.settings_open {
+                    palette.fg
+                } else {
+                    palette.fg_2
+                })),
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center)
+        .into(),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fixed(30.0))
+    .padding(Padding::from([0.0, 8.0]))
+    .on_press(Message::OpenSettings(SettingsTab::General))
+    .style(nav_button_style(palette, ui.settings_open));
+
+    let gateway = &ui.snapshot.gateway;
+    let gateway_addr = gateway
+        .addr
+        .clone()
+        .unwrap_or_else(|| format!("127.0.0.1:{}", ui.snapshot.settings.port));
+    let dot_fill = if gateway.running {
+        palette.green
+    } else {
+        palette.faint
+    };
+    let dot_ring = if gateway.running {
+        palette.green_soft
+    } else {
+        palette.pill
+    };
+    let gateway_row = button(centered_row(
+        row![
+            container(
+                container(space::vertical())
+                    .width(Length::Fixed(7.0))
+                    .height(Length::Fixed(7.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(color(dot_fill))),
+                        border: Border {
+                            radius: 999.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+            )
+            .width(Length::Fixed(13.0))
+            .height(Length::Fixed(13.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color(dot_ring))),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }),
+            text(if gateway.running {
+                format!("{} {}", tr(lang, TextKey::Gateway), gateway_addr)
+            } else {
+                tr(lang, TextKey::GatewayStopped).to_string()
+            })
+            .size(11.5)
+            .line_height(1.15)
+            .color(color(palette.muted)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into(),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fixed(26.0))
+    .padding(Padding::from([0.0, 9.0]))
+    .on_press(Message::Navigate(View::Gateway))
+    .style({
+        move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: if hovered {
+                    Some(Background::Color(color(palette.pill)))
+                } else {
+                    None
+                },
+                text_color: color(palette.muted),
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        }
+    });
+
+    let side_top = container(
+        row![
+            nav_svg(ui, "bird", 18.0, palette.fg),
+            text("magpie")
+                .size(13.5)
+                .line_height(1.15)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .color(color(palette.fg)),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(50.0))
+    .align_x(Alignment::Start)
+    .align_y(Alignment::Center)
+    .padding(Padding {
+        top: 2.0,
+        right: 18.0,
+        bottom: 0.0,
+        left: 88.0,
+    });
+
+    let foot = column![
+        container(space::vertical().height(1.0))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color(palette.line_2))),
+                ..container::Style::default()
+            }),
+        settings_sub,
+        settings_row,
+        gateway_row,
+    ]
+    .spacing(1)
+    .padding(Padding {
+        top: 8.0,
+        right: 10.0,
+        bottom: 10.0,
+        left: 10.0,
+    });
+
+    let body = column![
+        side_top,
+        container(nav)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 10.0,
+                left: 10.0,
+            }),
+        foot,
+    ]
+    .height(Length::Fill)
+    .width(Length::Fixed(SIDEBAR_WIDTH - 1.0));
+
+    row![
+        container(body)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color(palette.bg))),
+                ..container::Style::default()
+            }),
+        container(space::vertical())
+            .width(Length::Fixed(1.0))
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color(palette.line))),
+                ..container::Style::default()
+            }),
+    ]
+    .width(Length::Fixed(SIDEBAR_WIDTH))
+    .height(Length::Fill)
+    .into()
+}
+
+fn nav_group<'a>(
+    key: TextKey,
+    lang: Language,
+    palette: SemanticPalette,
+    _first: bool,
+) -> Element<'a, Message> {
     container(section_label(tr(lang, key), palette))
         .padding(Padding {
-            top: 12.0,
+            top: 14.0,
             right: 8.0,
-            bottom: 3.0,
+            bottom: 4.0,
             left: 8.0,
         })
         .into()
@@ -2428,99 +2815,145 @@ fn nav_button<'a>(
 ) -> Element<'a, Message> {
     let active = !ui.settings_open && ui.view == view;
     let label = tr(ui.lang(), view_key(view));
-    let glyph = match view {
-        View::Agents => "○",
-        View::Sessions => "◌",
-        View::Library => "▤",
-        View::Artifacts => "◇",
-        View::Providers => "◆",
-        View::Routing => "⑂",
-        View::Groups => "▦",
-        View::Gateway => "▣",
-        View::Usage => "▥",
-        View::Masking => "⬡",
-        View::Plugins => "⬡",
-        View::Skydive => "⌁",
-    };
-    button(
-        container(
-            row![
-                text(glyph).size(12).color(if active {
-                    color(palette.accent)
+    let icon = nav_svg(
+        ui,
+        nav_icon_name(view),
+        16.0,
+        if active { palette.mark } else { palette.muted },
+    );
+    button(centered_row(
+        row![
+            icon,
+            text(label)
+                .size(13)
+                .line_height(1.4)
+                .color(color(if active { palette.fg } else { palette.fg_2 }))
+                .font(if active {
+                    Font {
+                        weight: iced::font::Weight::Medium,
+                        ..Font::DEFAULT
+                    }
                 } else {
-                    color(palette.muted)
+                    Font::DEFAULT
                 }),
-                text(label).size(13).color(color(palette.fg)),
-            ]
-            .spacing(9)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .align_x(Alignment::Start),
-    )
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center)
+        .into(),
+    ))
     .width(Length::Fill)
     .height(Length::Fixed(30.0))
     .padding(Padding::from([0.0, 8.0]))
     .on_press(Message::Navigate(view))
-    .style(button_style(palette, false, active))
+    .style(nav_button_style(palette, active))
     .into()
+}
+
+fn crumb_group(view: View) -> Option<TextKey> {
+    match view {
+        View::Sessions | View::Library | View::Artifacts => Some(TextKey::MyData),
+        View::Providers | View::Routing | View::Groups | View::Gateway => Some(TextKey::MyModels),
+        View::Usage | View::Masking => Some(TextKey::Insights),
+        View::Plugins | View::Skydive => Some(TextKey::Extend),
+        View::Agents => None,
+    }
 }
 
 fn topbar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
-    let running = ui.snapshot.gateway.running;
-    let rss = ui
-        .snapshot
-        .memory
-        .as_ref()
-        .map(|sample| format!("RSS {:.1} MiB", sample.rss_mib()))
-        .unwrap_or_else(|| tr(lang, TextKey::ViewRss).to_string());
-    container(
-        row![
-            text(if ui.settings_open {
-                tr(lang, TextKey::Settings)
-            } else {
-                tr(lang, view_key(ui.view))
-            })
-            .size(14)
+    let crumb: Element<'_, Message> = if ui.settings_open {
+        text(tr(lang, TextKey::Settings))
+            .size(13.5)
+            .line_height(1.15)
             .font(Font {
                 weight: iced::font::Weight::Semibold,
                 ..Font::DEFAULT
-            }),
-            space::horizontal(),
-            badge(
-                if running {
-                    tr(lang, TextKey::Connected)
-                } else {
-                    tr(lang, TextKey::Disconnected)
-                },
-                if running {
-                    palette.green
-                } else {
-                    palette.muted
-                },
-                if running {
-                    palette.green_soft
-                } else {
-                    palette.pill
-                },
-                palette
-            ),
-            secondary_button(rss, Some(Message::SampleRss), false, palette),
+            })
+            .color(color(palette.fg))
+            .into()
+    } else if let Some(group) = crumb_group(ui.view) {
+        row![
+            text(tr(lang, group))
+                .size(13.5)
+                .line_height(1.15)
+                .color(color(palette.muted)),
+            text("/")
+                .size(13.5)
+                .line_height(1.15)
+                .color(color(palette.faint)),
+            text(tr(lang, view_key(ui.view)))
+                .size(13.5)
+                .line_height(1.15)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .color(color(palette.fg)),
         ]
-        .spacing(8)
+        .spacing(7)
         .align_y(Alignment::Center)
-        .padding(Padding::from([0.0, 16.0])),
-    )
-    .height(Length::Fixed(TOPBAR_HEIGHT))
+        .into()
+    } else {
+        text(tr(lang, view_key(ui.view)))
+            .size(13.5)
+            .line_height(1.15)
+            .font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..Font::DEFAULT
+            })
+            .color(color(palette.fg))
+            .into()
+    };
+
+    let toggle = ui
+        .icons
+        .peek_nav("toggle")
+        .map(|handle| icon_button(handle, 15.0, None, palette, false))
+        .unwrap_or_else(|| space::horizontal().width(Length::Fixed(26.0)).into());
+    let sync = ui
+        .icons
+        .peek_nav("sync")
+        .map(|handle| icon_button(handle, 14.0, Some(Message::Refresh), palette, false))
+        .unwrap_or_else(|| space::horizontal().width(Length::Fixed(26.0)).into());
+    let gear = ui
+        .icons
+        .peek_nav("gear")
+        .map(|handle| {
+            icon_button(
+                handle,
+                14.0,
+                Some(Message::OpenSettings(SettingsTab::General)),
+                palette,
+                ui.settings_open,
+            )
+        })
+        .unwrap_or_else(|| space::horizontal().width(Length::Fixed(26.0)).into());
+
+    container(column![
+        container(
+            row![toggle, crumb, space::horizontal(), sync, gear]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding(Padding {
+                    top: 2.0,
+                    right: 10.0,
+                    bottom: 0.0,
+                    left: 14.0,
+                }),
+        )
+        .height(Length::Fixed(TOPBAR_HEIGHT))
+        .width(Length::Fill)
+        .align_y(Alignment::Center),
+        container(space::vertical().height(1.0))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color(palette.line))),
+                ..container::Style::default()
+            }),
+    ])
     .width(Length::Fill)
     .style(move |_| container::Style {
         background: Some(Background::Color(color(palette.bg))),
-        border: Border {
-            color: color(palette.line),
-            width: 1.0,
-            ..Border::default()
-        },
         ..container::Style::default()
     })
     .into()
@@ -2564,77 +2997,51 @@ fn page<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Mes
     container(container(content).max_width(1200.0).width(Length::Fill))
         .width(Length::Fill)
         .align_x(Alignment::Center)
-        .padding(Padding::from([18.0, 24.0]))
+        .padding(Padding {
+            top: 3.0,
+            right: 12.0,
+            bottom: 4.0,
+            left: 12.0,
+        })
         .into()
 }
 
 fn page_header<'a>(
     ui: &'a DesktopUiState,
-    title: impl Into<String>,
-    subtitle: impl Into<String>,
+    _title: impl Into<String>,
+    _subtitle: impl Into<String>,
     palette: SemanticPalette,
     show_search: bool,
 ) -> Element<'a, Message> {
-    let mut actions = row![].spacing(8).align_y(Alignment::Center);
-    if show_search {
-        let placeholder = format!("{}…", tr(ui.lang(), TextKey::Search));
-        actions = actions.push(
-            text_input(&placeholder, &ui.search)
-                .on_input(Message::SearchChanged)
-                .padding(Padding::from([7.0, 10.0]))
-                .size(12.5)
-                .width(Length::Fixed(250.0))
-                .style(text_input_style(palette)),
-        );
+    if !show_search {
+        return space::vertical().height(0.0).into();
     }
-    column![
-        row![
-            column![
-                text(title.into()).size(22).font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::DEFAULT
-                }),
-                text(subtitle.into()).size(12).color(color(palette.muted)),
-            ]
-            .spacing(4),
-            space::horizontal(),
-            actions,
-        ]
-        .align_y(Alignment::Center),
-        space::vertical().height(14),
+    let placeholder = format!("{}…", tr(ui.lang(), TextKey::Search));
+    row![
+        space::horizontal(),
+        text_input(&placeholder, &ui.search)
+            .on_input(Message::SearchChanged)
+            .padding(Padding::from([6.0, 10.0]))
+            .size(12.5)
+            .width(Length::Fixed(240.0))
+            .style(text_input_style(palette)),
     ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .padding(Padding::from([0.0, 0.0]))
     .into()
 }
 
-fn mode_badge(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
-    let language = ui.lang();
-    badge(
-        if ui.view.has_live_backend() {
-            tr(language, TextKey::RealData)
-        } else {
-            tr(language, TextKey::PendingBackend)
-        },
-        if ui.view.has_live_backend() {
-            palette.accent
-        } else {
-            palette.amber
-        },
-        if ui.view.has_live_backend() {
-            palette.accent_soft
-        } else {
-            palette.amber_soft
-        },
-        palette,
-    )
+fn mode_badge(_ui: &DesktopUiState, _palette: SemanticPalette) -> Element<'_, Message> {
+    space::horizontal().width(Length::Fixed(0.0)).into()
 }
-
 fn metric_card<'a>(
     label: impl Into<String>,
     value: impl Into<String>,
     hint: impl Into<String>,
     palette: SemanticPalette,
 ) -> Element<'a, Message> {
-    ui_card(
+    container(
         column![
             text(label.into()).size(11).color(color(palette.muted)),
             text(value.into()).size(22).font(Font {
@@ -2643,11 +3050,14 @@ fn metric_card<'a>(
             }),
             text(hint.into()).size(11).color(color(palette.faint)),
         ]
-        .spacing(4),
-        palette,
+        .spacing(3),
     )
+    .width(Length::Fill)
+    .padding(Padding::from([10.0, 14.0]))
+    .align_x(Alignment::Start)
+    .align_y(Alignment::Center)
+    .into()
 }
-
 fn agents_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
     let agents = &ui.snapshot.agents;
@@ -2655,26 +3065,54 @@ fn agents_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mes
     if agents.is_empty() {
         list = list.push(empty_state(
             tr(lang, TextKey::NoAgents),
-            "Agent discovery runs under the isolated agent root; no agents were found there.",
+            tr(lang, TextKey::NoAgentsBody),
             palette,
         ));
     } else {
         for agent in agents {
             let state_badge = match agent.state.as_str() {
-                "configured" => badge("configured", palette.green, palette.green_soft, palette),
-                "not-configured" => {
-                    badge("not configured", palette.amber, palette.amber_soft, palette)
-                }
-                "invalid" => badge("invalid", palette.red, palette.red_soft, palette),
-                _ => badge("missing", palette.muted, palette.pill, palette),
+                "configured" => badge(
+                    tr(lang, TextKey::Configured),
+                    palette.green,
+                    palette.green_soft,
+                    palette,
+                ),
+                "not-configured" => badge(
+                    tr(lang, TextKey::NotConfigured),
+                    palette.amber,
+                    palette.amber_soft,
+                    palette,
+                ),
+                "invalid" => badge(
+                    tr(lang, TextKey::InvalidWord),
+                    palette.red,
+                    palette.red_soft,
+                    palette,
+                ),
+                _ => badge(
+                    tr(lang, TextKey::MissingWord),
+                    palette.muted,
+                    palette.pill,
+                    palette,
+                ),
             };
             let gateway_badge = if agent.matches_gateway {
-                badge("gateway", palette.accent, palette.accent_soft, palette)
+                badge(
+                    tr(lang, TextKey::Gateway),
+                    palette.accent,
+                    palette.accent_soft,
+                    palette,
+                )
             } else {
-                badge("other", palette.fg_2, palette.pill, palette)
+                badge(
+                    tr(lang, TextKey::OtherWord),
+                    palette.fg_2,
+                    palette.pill,
+                    palette,
+                )
             };
             let env_badge = if agent.env_set {
-                badge("env set", palette.fg, palette.sel, palette)
+                badge(tr(lang, TextKey::EnvSet), palette.fg, palette.sel, palette)
             } else {
                 badge("—", palette.fg_2, palette.pill, palette)
             };
@@ -2692,7 +3130,7 @@ fn agents_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mes
                     gateway_badge,
                     env_badge,
                     secondary_button(
-                        "Wire",
+                        tr(lang, TextKey::Wire),
                         Some(Message::WireAgent(agent.label.clone())),
                         false,
                         palette,
@@ -2708,7 +3146,7 @@ fn agents_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mes
         page_header(
             ui,
             tr(lang, TextKey::Agents),
-            "Connect Claude Code, Codex and Claude Desktop to the local gateway",
+            tr(lang, TextKey::AgentsSub),
             palette,
             true,
         ),
@@ -2727,7 +3165,7 @@ fn sessions_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
     if sessions.is_empty() {
         list = list.push(empty_state(
             tr(lang, TextKey::NoSessions),
-            "No session files were found under the isolated session root.",
+            tr(lang, TextKey::NoSessionsBody),
             palette,
         ));
     } else {
@@ -2767,13 +3205,13 @@ fn sessions_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
         page_header(
             ui,
             tr(lang, TextKey::Sessions),
-            "Search, inspect and organize local agent sessions",
+            tr(lang, TextKey::SessionsSub),
             palette,
             true,
         ),
         row![
             badge(
-                format!("{} sessions", sessions.len()),
+                format!("{} {}", sessions.len(), tr(lang, TextKey::Sessions)),
                 palette.fg,
                 palette.pill,
                 palette
@@ -2839,7 +3277,11 @@ fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         }
         list = list.push(
             container(
-                column![section_label("SKILLS · SKILL.md SCAN", palette), skill_rows,].spacing(8),
+                column![
+                    section_label(tr(lang, TextKey::SkillsScanLabel), palette),
+                    skill_rows,
+                ]
+                .spacing(8),
             )
             .padding(Padding::from([10.0, 14.0]))
             .width(Length::Fill)
@@ -2858,13 +3300,18 @@ fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                     .spacing(2),
                     space::horizontal(),
                     badge(
-                        format!("{} args", arg_count),
+                        format!("{} {}", arg_count, tr(lang, TextKey::ArgsWord)),
                         palette.fg_2,
                         palette.pill,
                         palette
                     ),
                     if *has_env {
-                        badge("env", palette.amber, palette.amber_soft, palette)
+                        badge(
+                            tr(lang, TextKey::EnvWord),
+                            palette.amber,
+                            palette.amber_soft,
+                            palette,
+                        )
                     } else {
                         badge("—", palette.fg_2, palette.pill, palette)
                     },
@@ -2874,10 +3321,16 @@ fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
             ));
         }
         list = list.push(
-            container(column![section_label("MCP SERVERS", palette), mcp_rows].spacing(8))
-                .padding(Padding::from([10.0, 14.0]))
-                .width(Length::Fill)
-                .style(subtle_style(palette, 8.0)),
+            container(
+                column![
+                    section_label(tr(lang, TextKey::McpServersWord), palette),
+                    mcp_rows
+                ]
+                .spacing(8),
+            )
+            .padding(Padding::from([10.0, 14.0]))
+            .width(Length::Fill)
+            .style(subtle_style(palette, 8.0)),
         );
     }
     if ui.snapshot.library_counts.values().all(|count| *count == 0)
@@ -2886,7 +3339,7 @@ fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     {
         list = list.push(empty_state(
             tr(lang, TextKey::NoLibrary),
-            "MCP servers, Skills and other shared entries appear here once configured.",
+            tr(lang, TextKey::NoLibraryBody),
             palette,
         ));
     }
@@ -2894,15 +3347,30 @@ fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         page_header(
             ui,
             tr(lang, TextKey::Library),
-            "Instructions, MCP servers, skills and shared agent context",
+            tr(lang, TextKey::LibrarySub),
             palette,
             true,
         ),
         row![
-            badge("Instructions", palette.fg, palette.pill, palette),
-            badge("Memory", palette.fg, palette.pill, palette),
-            badge("MCP servers", palette.accent, palette.accent_soft, palette),
-            badge("Skills", palette.fg, palette.pill, palette),
+            badge(
+                tr(lang, TextKey::InstructionsWord),
+                palette.fg,
+                palette.pill,
+                palette
+            ),
+            badge(tr(lang, TextKey::Memory), palette.fg, palette.pill, palette),
+            badge(
+                tr(lang, TextKey::McpServersWord),
+                palette.accent,
+                palette.accent_soft,
+                palette
+            ),
+            badge(
+                tr(lang, TextKey::SkillsWord),
+                palette.fg,
+                palette.pill,
+                palette
+            ),
             space::horizontal(),
             mode_badge(ui, palette),
         ]
@@ -2921,7 +3389,7 @@ fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
     if artifacts.is_empty() {
         list = list.push(empty_state(
             tr(lang, TextKey::NoArtifacts),
-            "No document rows in the SQLite docs/totals store yet.",
+            tr(lang, TextKey::NoArtifactsBody),
             palette,
         ));
     } else {
@@ -2945,8 +3413,8 @@ fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
                         palette.accent_soft,
                         palette
                     ),
-                    secondary_button("Preview", None, false, palette),
-                    secondary_button("Export", None, false, palette),
+                    secondary_button(tr(lang, TextKey::PreviewWord), None, false, palette),
+                    secondary_button(tr(lang, TextKey::ExportWord), None, false, palette),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -2958,14 +3426,14 @@ fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
         page_header(
             ui,
             tr(lang, TextKey::Artifacts),
-            "Small pages, documents and shared previews",
+            tr(lang, TextKey::ArtifactsSub),
             palette,
             true,
         ),
         row![
-            secondary_button("New from template", None, false, palette),
-            secondary_button("Import shared URL", None, false, palette),
-            secondary_button("Share server", None, false, palette),
+            secondary_button(tr(lang, TextKey::NewFromTemplate), None, false, palette),
+            secondary_button(tr(lang, TextKey::ImportSharedUrl), None, false, palette),
+            secondary_button(tr(lang, TextKey::ShareServer), None, false, palette),
             space::horizontal(),
             mode_badge(ui, palette),
         ]
@@ -2973,24 +3441,39 @@ fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
         space::vertical().height(10),
         row![
             badge("All", palette.fg, palette.sel, palette),
-            badge("Pinned", palette.fg_2, palette.pill, palette),
-            badge("Shared", palette.fg_2, palette.pill, palette),
-            badge("Archived", palette.fg_2, palette.pill, palette),
+            badge(
+                tr(lang, TextKey::PinnedWord),
+                palette.fg_2,
+                palette.pill,
+                palette
+            ),
+            badge(
+                tr(lang, TextKey::SharedWord),
+                palette.fg_2,
+                palette.pill,
+                palette
+            ),
+            badge(
+                tr(lang, TextKey::ArchivedWord),
+                palette.fg_2,
+                palette.pill,
+                palette
+            ),
         ]
         .spacing(6),
         space::vertical().height(12),
         ui_card(
             row![
                 metric_card(
-                    "SQLite docs",
+                    tr(lang, TextKey::SqliteDocs),
                     ui.snapshot.artifact_docs.to_string(),
                     "usage.db",
-                    palette
+                    palette,
                 ),
                 metric_card(
-                    "Stored bytes",
+                    tr(lang, TextKey::StoredBytes),
                     human_bytes(ui.snapshot.artifact_bytes.max(0) as u64),
-                    "artifact totals",
+                    tr(lang, TextKey::ArtifactTotals),
                     palette,
                 ),
             ]
@@ -3017,7 +3500,7 @@ fn providers_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
             } else {
                 tr(lang, TextKey::NoMatches)
             },
-            "Add a provider from the Phase 1 providers.json schema or install a plugin provider.",
+            tr(lang, TextKey::NoProvidersBody),
             palette,
         ));
     } else {
@@ -3027,7 +3510,7 @@ fn providers_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
                 list = list.push(
                     container(
                         row![
-                            section_label("TURNED OFF", palette),
+                            section_label(tr(lang, TextKey::TurnedOff), palette),
                             badge(
                                 ui.snapshot
                                     .providers
@@ -3071,13 +3554,22 @@ fn providers_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
                 ui.snapshot.dynamic_providers,
             ),
             palette,
-            true,
+            false,
         ),
         row![
-            mode_badge(ui, palette),
             space::horizontal(),
-            secondary_button("Select", None, false, palette),
-            primary_button("Add provider", Message::AddProvider, palette),
+            text_input(&format!("{}…", tr(lang, TextKey::Search)), &ui.search)
+                .on_input(Message::SearchChanged)
+                .padding(Padding::from([4.0, 10.0]))
+                .size(12.5)
+                .width(Length::Fixed(240.0))
+                .style(text_input_style(palette)),
+            secondary_button(tr(lang, TextKey::Select), None, false, palette),
+            primary_button(
+                tr(lang, TextKey::AddProvider),
+                Message::AddProvider,
+                palette
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -3088,7 +3580,7 @@ fn providers_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
         content = content.push(space::vertical().height(12)).push(editor);
     }
     content
-        .push(space::vertical().height(12))
+        .push(space::vertical().height(9.0))
         .push(
             container(list)
                 .width(Length::Fill)
@@ -3102,24 +3594,45 @@ fn provider_row<'a>(
     provider: &'a ProviderRow,
     palette: SemanticPalette,
 ) -> Element<'a, Message> {
-    let icon_fg = theme_fg_color(palette);
-    let icon = provider
-        .icon
+    let brand_file = {
+        let by_name = provider.icon.as_deref().map(normalize_icon_name);
+        let id_lower = provider.id.to_ascii_lowercase();
+        let by_id = match id_lower.as_str() {
+            "deepseek" => Some("deepseek-color.svg".to_string()),
+            "openai" => Some("openai.svg".to_string()),
+            "anthropic" => Some("anthropic.svg".to_string()),
+            "github" => Some("github.svg".to_string()),
+            "google" | "gemini" => Some("google-color.svg".to_string()),
+            "meta" => Some("meta-color.svg".to_string()),
+            _ => None,
+        };
+        by_name
+            .clone()
+            .filter(|name| ui.icons.peek(name).is_some())
+            .or(by_id.filter(|name| ui.icons.peek(name).is_some()))
+            .or(by_name)
+    };
+    let icon = brand_file
         .as_deref()
-        .map(normalize_icon_name)
-        .and_then(|name| ui.icons.peek(&name))
+        .and_then(|name| ui.icons.peek(name))
         .map(|handle| {
-            svg::Svg::new(handle)
-                .width(24)
-                .height(24)
-                .style(move |_, _| svg::Style {
-                    color: Some(color(icon_fg)),
-                })
+            let mut svg = svg::Svg::new(handle).width(24).height(24);
+            if !brand_file
+                .as_deref()
+                .is_some_and(|name| name.contains("-color"))
+            {
+                svg = svg.style(move |_, _| svg::Style {
+                    color: Some(color(theme_fg_color(palette))),
+                });
+            }
+            svg
         });
     let logo: Element<'_, Message> = if let Some(icon) = icon {
         container(icon)
-            .padding(4)
-            .style(subtle_style(palette, 7.0))
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
             .into()
     } else {
         let initial = provider
@@ -3129,19 +3642,26 @@ fn provider_row<'a>(
             .unwrap_or('?')
             .to_uppercase()
             .to_string();
-        container(text(initial).size(13).color(color(palette.accent)))
-            .width(Length::Fixed(32.0))
-            .height(Length::Fixed(32.0))
-            .padding(6)
-            .style(pill_style(palette, palette.accent_soft, palette.accent))
-            .into()
+        container(
+            text(initial)
+                .size(13)
+                .line_height(1.15)
+                .color(color(palette.accent)),
+        )
+        .width(Length::Fixed(32.0))
+        .height(Length::Fixed(32.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(pill_style(palette, palette.accent_soft, palette.accent))
+        .into()
     };
     let model_summary = if provider.models.is_empty() {
-        "No models".to_string()
+        tr(ui.lang(), TextKey::NoModels).to_string()
     } else {
         format!(
-            "{} models · {}",
+            "{} {} · {}",
             provider.models.len(),
+            tr(ui.lang(), TextKey::ModelsCount),
             provider.models.join(", ")
         )
     };
@@ -3158,7 +3678,7 @@ fn provider_row<'a>(
                         .color(color(palette.muted)),
                     if provider.plugin {
                         Element::from(badge(
-                            "plugin",
+                            tr(ui.lang(), TextKey::Plugins),
                             palette.accent,
                             palette.accent_soft,
                             palette,
@@ -3190,21 +3710,33 @@ fn provider_row<'a>(
                     } else {
                         palette.pill
                     },
-                    palette
+                    palette,
                 ),
                 if provider.plugin {
-                    Element::from(secondary_button("plugin", None, false, palette))
+                    Element::from(secondary_button(
+                        tr(ui.lang(), TextKey::Plugins),
+                        None,
+                        false,
+                        palette,
+                    ))
                 } else {
                     Element::from(
                         row![
                             secondary_button(
-                                "Edit",
+                                tr(ui.lang(), TextKey::Edit),
                                 Some(Message::EditProvider(provider.id.clone())),
                                 false,
                                 palette
                             ),
                             secondary_button(
-                                if provider.active { "Disable" } else { "Enable" },
+                                tr(
+                                    ui.lang(),
+                                    if provider.active {
+                                        TextKey::Disable
+                                    } else {
+                                        TextKey::Enable
+                                    }
+                                ),
                                 Some(Message::ToggleProvider(provider.id.clone())),
                                 false,
                                 palette
@@ -3219,7 +3751,7 @@ fn provider_row<'a>(
         ]
         .spacing(12)
         .align_y(Alignment::Center)
-        .padding(Padding::from([10.0, 14.0])),
+        .padding(Padding::from([7.0, 14.0])),
     )
     .width(Length::Fill)
     .into()
@@ -3304,13 +3836,18 @@ fn provider_editor<'a>(
     let mut card = column![
         row![
             text(if draft.editing {
-                "Edit provider"
+                tr(ui.lang(), TextKey::EditProvider)
             } else {
-                "Add provider"
+                tr(ui.lang(), TextKey::AddProvider)
             })
             .size(14),
             space::horizontal(),
-            secondary_button("Close", Some(Message::CloseEditor), false, palette),
+            secondary_button(
+                tr(ui.lang(), TextKey::CloseWindow),
+                Some(Message::CloseEditor),
+                false,
+                palette
+            ),
         ]
         .align_y(Alignment::Center),
         row![
@@ -3466,7 +4003,12 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                         .color(color(palette.muted)),
                     ],
                     space::horizontal(),
-                    badge("ready", palette.green, palette.green_soft, palette),
+                    badge(
+                        tr(lang, TextKey::ReadyWord),
+                        palette.green,
+                        palette.green_soft,
+                        palette
+                    ),
                 ]
                 .align_y(Alignment::Center),
                 palette,
@@ -3477,7 +4019,7 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     if providers.is_empty() {
         candidates = candidates.push(empty_state(
             tr(lang, TextKey::NoProviders),
-            "Routing candidates come from active providers and routing groups.",
+            tr(lang, TextKey::RoutingCandidatesBody),
             palette,
         ));
     } else {
@@ -3490,7 +4032,7 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         page_header(
             ui,
             tr(lang, TextKey::Routing),
-            "Live, as the gateway decides",
+            tr(lang, TextKey::RoutingLiveSub),
             palette,
             false,
         ),
@@ -3498,13 +4040,13 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
             mode_badge(ui, palette),
             space::horizontal(),
             secondary_button(
-                "Routing groups ›",
+                format!("{} ›", tr(lang, TextKey::RoutingGroups)),
                 Some(Message::Navigate(View::Groups)),
                 false,
                 palette,
             ),
             secondary_button(
-                "Settings ›",
+                format!("{} ›", tr(lang, TextKey::Settings)),
                 Some(Message::OpenSettings(SettingsTab::Models)),
                 false,
                 palette
@@ -3516,8 +4058,10 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
             row![
                 ui_subtle(
                     column![
-                        text("REQUEST").size(10.5).color(color(palette.muted)),
-                        text("Agent / API client").size(13),
+                        text(tr(lang, TextKey::RequestWord).to_ascii_uppercase())
+                            .size(10.5)
+                            .color(color(palette.muted)),
+                        text(tr(lang, TextKey::AgentApiClient)).size(13),
                         text("OpenAI · Anthropic · Gemini")
                             .size(11)
                             .color(color(palette.muted)),
@@ -3528,11 +4072,17 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                 text("→").size(20).color(color(palette.accent)),
                 ui_subtle(
                     column![
-                        text("MAGPIE HUB").size(10.5).color(color(palette.muted)),
-                        text(format!("{} models", gateway.models)).size(13),
-                        text(format!("{} in flight", gateway.in_flight))
-                            .size(11)
+                        text(tr(lang, TextKey::MagpieGateway).to_ascii_uppercase())
+                            .size(10.5)
                             .color(color(palette.muted)),
+                        text(format!("{} {}", gateway.models, tr(lang, TextKey::Models))).size(13),
+                        text(format!(
+                            "{} {}",
+                            gateway.in_flight,
+                            tr(lang, TextKey::InFlight)
+                        ))
+                        .size(11)
+                        .color(color(palette.muted)),
                     ]
                     .spacing(4),
                     palette,
@@ -3547,19 +4097,19 @@ fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         space::vertical().height(12),
         row![
             metric_card(
-                "Requests",
+                tr(lang, TextKey::Requests),
                 gateway.requests.to_string(),
-                "current ledger",
+                tr(lang, TextKey::CurrentLedger),
                 palette
             ),
             metric_card(
                 "In flight",
                 gateway.in_flight.to_string(),
-                "live concurrency",
+                tr(lang, TextKey::LiveConcurrency),
                 palette
             ),
             metric_card(
-                "Routing mode",
+                tr(lang, TextKey::Routing),
                 ui.snapshot
                     .settings
                     .gateway_mode
@@ -3594,16 +4144,17 @@ fn routing_trace_section(ui: &DesktopUiState, palette: SemanticPalette) -> Eleme
     let traces = &ui.snapshot.routing_traces;
     if traces.is_empty() {
         return empty_state(
-            "Request trace",
-            "No routed requests have completed in this session yet. Live traces appear here after the gateway forwards a request (payloads are never stored).",
+            tr(ui.lang(), TextKey::RecentRoutingTraces),
+            tr(ui.lang(), TextKey::RoutingTraceEmptyBody),
             palette,
         );
     }
     let mut list = column![].spacing(6);
     for trace in traces.iter().take(20) {
-        let status_text = trace
-            .status
-            .map_or_else(|| "pending".to_string(), |s| s.to_string());
+        let status_text = trace.status.map_or_else(
+            || tr(ui.lang(), TextKey::PendingWord).to_string(),
+            |s| s.to_string(),
+        );
         list = list.push(ui_subtle(
             row![
                 text(trace.model.clone()).size(12),
@@ -3622,7 +4173,7 @@ fn routing_trace_section(ui: &DesktopUiState, palette: SemanticPalette) -> Eleme
     ui_card(
         column![
             row![
-                text("Recent routing traces").size(13),
+                text(tr(ui.lang(), TextKey::RecentRoutingTraces)).size(13),
                 space::horizontal(),
                 badge(
                     format!("{}", traces.len()),
@@ -3705,13 +4256,20 @@ fn groups_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mes
                         palette
                     ),
                     secondary_button(
-                        "Edit",
+                        tr(ui.lang(), TextKey::Edit),
                         Some(Message::EditGroup(group.id.clone())),
                         false,
                         palette,
                     ),
                     secondary_button(
-                        if group.disabled { "Enable" } else { "Disable" },
+                        tr(
+                            ui.lang(),
+                            if group.disabled {
+                                TextKey::Enable
+                            } else {
+                                TextKey::Disable
+                            }
+                        ),
                         Some(Message::ToggleGroup(group.id.clone())),
                         false,
                         palette,
@@ -3765,7 +4323,12 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                     row![
                         text(format!("{}/{}", provider.id, model)).size(11.5),
                         space::horizontal(),
-                        badge("model", palette.fg_2, palette.pill, palette),
+                        badge(
+                            tr(lang, TextKey::ModelWord),
+                            palette.fg_2,
+                            palette.pill,
+                            palette
+                        ),
                     ],
                     palette,
                 )
@@ -3777,7 +4340,7 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     if models.is_empty() {
         model_list = model_list.push(empty_state(
             tr(lang, TextKey::NoProviders),
-            "The gateway discovers models from active providers.",
+            tr(lang, TextKey::GatewayModelsBody),
             palette,
         ));
     } else {
@@ -3812,9 +4375,9 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
             }),
             badge(
                 if gateway.running {
-                    "running"
+                    tr(lang, TextKey::RunningWord)
                 } else {
-                    "stopped"
+                    tr(lang, TextKey::StoppedWord)
                 },
                 if gateway.running {
                     palette.green
@@ -3852,7 +4415,7 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         page_header(
             ui,
             tr(lang, TextKey::Gateway),
-            "One local endpoint for every agent and protocol",
+            tr(lang, TextKey::GatewaySub),
             palette,
             false,
         ),
@@ -3864,7 +4427,7 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                     tr(lang, TextKey::RestartGateway),
                     Some(Message::RestartGateway),
                     false,
-                    palette
+                    palette,
                 ),
             ]
             .spacing(10)
@@ -3874,30 +4437,30 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         space::vertical().height(12),
         row![
             metric_card(
-                "Tokens",
+                tr(lang, TextKey::Tokens),
                 gateway.tokens.to_string(),
-                "settled this process",
+                tr(lang, TextKey::SettledThisProcess),
                 palette
             ),
             metric_card(
-                "Requests",
+                tr(lang, TextKey::Requests),
                 gateway.requests.to_string(),
-                "current ledger",
+                tr(lang, TextKey::CurrentLedger),
                 palette
             ),
             metric_card(
                 "Cost",
                 format!("${:.4}", gateway.cost_usd),
-                "estimated USD",
+                tr(lang, TextKey::EstimatedUsd),
                 palette,
             ),
             metric_card(
-                "Host RSS",
+                tr(lang, TextKey::HostRss),
                 human_bytes(gateway.host_rss_bytes),
                 if gateway.host_running {
-                    "plugin host running"
+                    tr(lang, TextKey::PluginHostRunning)
                 } else {
-                    "plugin host lazy"
+                    tr(lang, TextKey::PluginHostLazy)
                 },
                 palette,
             ),
@@ -3907,28 +4470,28 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         ui_card(
             column![
                 row![
-                    text("Connect").size(13),
+                    text(tr(lang, TextKey::ConnectWord)).size(13),
                     space::horizontal(),
                     badge(
-                        "OpenAI compatible",
+                        tr(lang, TextKey::OpenAiCompatible),
                         palette.accent,
                         palette.accent_soft,
                         palette
                     ),
                 ],
                 ui_subtle(text(connect_code).size(11.5).font(Font::MONOSPACE), palette),
-                text("Share on local network")
+                text(tr(lang, TextKey::ShareLocalNetwork))
                     .size(12)
                     .color(color(palette.muted)),
                 row![
                     secondary_button(
-                        "Off",
+                        tr(lang, TextKey::Disabled),
                         Some(Message::LanToggled(false)),
                         !ui.snapshot.settings.lan,
                         palette
                     ),
                     secondary_button(
-                        "Local network",
+                        tr(lang, TextKey::LocalNetwork),
                         Some(Message::LanToggled(true)),
                         ui.snapshot.settings.lan,
                         palette
@@ -3943,10 +4506,10 @@ fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         ui_card(
             column![
                 row![
-                    text("Models").size(13),
+                    text(tr(lang, TextKey::Models)).size(13),
                     space::horizontal(),
                     badge(
-                        format!("{} on screen", models_len(ui)),
+                        format!("{} {}", models_len(ui), tr(lang, TextKey::OnScreen)),
                         palette.fg_2,
                         palette.pill,
                         palette
@@ -4084,22 +4647,37 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
             badge("Context", palette.fg_2, palette.pill, palette),
             space::horizontal(),
             badge("Today", palette.fg, palette.sel, palette),
-            badge("24 hours", palette.fg_2, palette.pill, palette),
-            badge("7 days", palette.fg_2, palette.pill, palette),
+            badge(
+                tr(lang, TextKey::Range24h),
+                palette.fg_2,
+                palette.pill,
+                palette
+            ),
+            badge(
+                tr(lang, TextKey::Range7d),
+                palette.fg_2,
+                palette.pill,
+                palette
+            ),
             badge("All", palette.fg_2, palette.pill, palette),
-            secondary_button("Export CSV", Some(Message::ExportUsageCsv), false, palette),
+            secondary_button(
+                tr(lang, TextKey::ExportCsv),
+                Some(Message::ExportUsageCsv),
+                false,
+                palette
+            ),
         ]
         .spacing(6),
         space::vertical().height(12),
         row![
             metric_card(
-                "Tokens",
+                tr(lang, TextKey::Tokens),
                 gateway.tokens.to_string(),
                 "in-memory settlement ledger",
                 palette
             ),
             metric_card(
-                "Requests",
+                tr(lang, TextKey::Requests),
                 gateway.requests.to_string(),
                 "in-memory settlement ledger",
                 palette
@@ -4122,12 +4700,12 @@ fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Mess
         ui_card(
             column![
                 row![
-                    text("Traffic by series").size(13),
+                    text(tr(lang, TextKey::TrafficSeries)).size(13),
                     space::horizontal(),
                     text(if ui.snapshot.settings.colorblind {
-                        "Okabe–Ito colorblind-safe palette"
+                        tr(lang, TextKey::ColorblindPalette)
                     } else {
-                        "Default series palette"
+                        tr(lang, TextKey::DefaultSeries)
                     })
                     .size(11)
                     .color(color(palette.muted)),
@@ -4342,7 +4920,7 @@ fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         page_header(
             ui,
             tr(lang, TextKey::Masking),
-            "Privacy filtering and what a provider was allowed to see",
+            tr(lang, TextKey::MaskingSub),
             palette,
             false,
         ),
@@ -4366,18 +4944,28 @@ fn plugins_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
             } else {
                 tr(lang, TextKey::NoMatches)
             },
-            "Install packages with `magpie-rs plugins install <spec>`; installed rows come from plugins/node_modules.",
+            tr(lang, TextKey::PluginsEmptyBody),
             palette,
         ));
     } else {
         for plugin in plugins {
             list = list.push(ui_card(
                 row![
-                    container(text("P").size(12).color(color(palette.accent)))
-                        .width(Length::Fixed(30.0))
-                        .height(Length::Fixed(30.0))
-                        .padding(6)
-                        .style(pill_style(palette, palette.accent_soft, palette.accent)),
+                    container(
+                        text("P")
+                            .size(12)
+                            .line_height(1.15)
+                            .color(color(palette.accent)),
+                    )
+                    .width(Length::Fixed(30.0))
+                    .height(Length::Fixed(30.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(pill_style(
+                        palette,
+                        palette.accent_soft,
+                        palette.accent
+                    )),
                     column![
                         text(plugin.name.clone()).size(13),
                         text(format!("v{}", plugin.version))
@@ -4388,16 +4976,21 @@ fn plugins_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
                     .width(Length::Fill),
                     if plugin.gateway_hook {
                         Element::from(badge(
-                            "gateway hook",
+                            tr(lang, TextKey::GatewayHookWord),
                             palette.green,
                             palette.green_soft,
                             palette,
                         ))
                     } else {
-                        Element::from(badge("loaded", palette.fg_2, palette.pill, palette))
+                        Element::from(badge(
+                            tr(lang, TextKey::LoadedWord),
+                            palette.fg_2,
+                            palette.pill,
+                            palette,
+                        ))
                     },
                     secondary_button(
-                        "Remove",
+                        tr(lang, TextKey::RemoveWord),
                         Some(Message::PluginRemove(plugin.name.clone())),
                         false,
                         palette,
@@ -4412,19 +5005,33 @@ fn plugins_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
     column![
         page_header(
             ui,
-            tr(lang, TextKey::Plugins),
+            tr(ui.lang(), TextKey::Plugins),
             format!(
                 "{} installed · {} dynamic providers · host {}",
                 ui.snapshot.plugins.len(),
                 ui.snapshot.dynamic_providers,
-                if ui.snapshot.gateway.host_running { "running" } else { "lazy" },
+                if ui.snapshot.gateway.host_running {
+                    "running"
+                } else {
+                    "lazy"
+                },
             ),
             palette,
             true,
         ),
         row![
-            badge("Built-in", palette.fg_2, palette.pill, palette),
-            badge("Discover", palette.fg_2, palette.pill, palette),
+            badge(
+                tr(lang, TextKey::BuiltInWord),
+                palette.fg_2,
+                palette.pill,
+                palette
+            ),
+            badge(
+                tr(lang, TextKey::DiscoverWord),
+                palette.fg_2,
+                palette.pill,
+                palette
+            ),
             badge(
                 format!("Installed · {}", ui.snapshot.plugins.len()),
                 palette.accent,
@@ -4440,13 +5047,13 @@ fn plugins_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         space::vertical().height(12),
         ui_card(
             column![
-                text("Discover marketplace").size(13),
-                text("Catalog browsing and live npm verification are Phase 4 backends. Installed packages and plugin-fed providers above are read from disk.")
+                text(tr(lang, TextKey::DiscoverTitle)).size(13),
+                text(tr(lang, TextKey::DiscoverDesc))
                     .size(12)
                     .color(color(palette.muted)),
                 row![
-                    secondary_button("Open plugins folder", None, false, palette),
-                    secondary_button("Check updates", None, false, palette),
+                    secondary_button(tr(lang, TextKey::OpenPluginsFolder), None, false, palette),
+                    secondary_button(tr(lang, TextKey::CheckUpdates), None, false, palette),
                 ]
                 .spacing(8),
             ]
@@ -4465,7 +5072,7 @@ fn skydive_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         page_header(
             ui,
             tr(lang, TextKey::Skydive),
-            "Let a visual model operate this Mac through a native permission boundary",
+            tr(lang, TextKey::SkydiveSub),
             palette,
             false,
         ),
@@ -4474,8 +5081,8 @@ fn skydive_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         ui_card(
             row![
                 column![
-                    text("Let ChatGPT use this Mac").size(14),
-                    text("Screen capture, keyboard/mouse control and microphone access are explicit macOS permissions.")
+                    text(tr(lang, TextKey::SkydiveUseTitle)).size(14),
+                    text(tr(lang, TextKey::SkydiveUseDesc))
                         .size(12)
                         .color(color(palette.muted)),
                 ]
@@ -4490,11 +5097,26 @@ fn skydive_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         space::vertical().height(12),
         ui_card(
             column![
-                text("macOS permissions").size(13),
-                permission_row("Screen recording", "Required to see windows", palette),
-                permission_row("Accessibility", "Required to control keyboard and pointer", palette),
-                permission_row("Microphone", "Optional live voice input", palette),
-                text("The independent engine, WebRTC bridge and permission automation remain Phase 4 work.")
+                text(tr(lang, TextKey::SkydivePerms)).size(13),
+                permission_row(
+                    tr(lang, TextKey::ScreenRecording),
+                    tr(lang, TextKey::ScreenRecordingHint),
+                    palette,
+                    lang
+                ),
+                permission_row(
+                    tr(lang, TextKey::AccessibilityWord),
+                    tr(lang, TextKey::AccessibilityHint),
+                    palette,
+                    lang
+                ),
+                permission_row(
+                    tr(lang, TextKey::MicrophoneWord),
+                    tr(lang, TextKey::MicrophoneHint),
+                    palette,
+                    lang
+                ),
+                text(tr(lang, TextKey::SkydiveEngineNote))
                     .size(11.5)
                     .color(color(palette.muted)),
             ]
@@ -4505,17 +5127,37 @@ fn skydive_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Me
         ui_card(
             column![
                 row![
-                    text("How it works for you").size(13),
+                    text(tr(lang, TextKey::SkydiveHow)).size(13),
                     space::horizontal(),
-                    badge("Balanced", palette.accent, palette.accent_soft, palette),
+                    badge(
+                        tr(lang, TextKey::BalancedWord),
+                        palette.accent,
+                        palette.accent_soft,
+                        palette
+                    ),
                 ],
                 row![
-                    metric_card("Model", "Not selected", "account pending", palette),
-                    metric_card("Action speed", "Balanced", "Deliberate · Balanced · Fast", palette),
-                    metric_card("Memory", "30 days", "encrypted history pending", palette),
+                    metric_card(
+                        tr(lang, TextKey::ModelWord),
+                        tr(lang, TextKey::NotSelected),
+                        tr(lang, TextKey::AccountPending),
+                        palette
+                    ),
+                    metric_card(
+                        tr(lang, TextKey::ActionSpeed),
+                        tr(lang, TextKey::BalancedWord),
+                        tr(lang, TextKey::SpeedHint),
+                        palette
+                    ),
+                    metric_card(
+                        tr(lang, TextKey::Memory),
+                        tr(lang, TextKey::Memory30Days),
+                        tr(lang, TextKey::EncryptedPending),
+                        palette
+                    ),
                 ]
                 .spacing(10),
-                secondary_button("Advanced", None, false, palette),
+                secondary_button(tr(lang, TextKey::AdvancedWord), None, false, palette),
             ]
             .spacing(10),
             palette,
@@ -4530,6 +5172,7 @@ fn permission_row<'a>(
     title: &'a str,
     detail: &'a str,
     palette: SemanticPalette,
+    lang: Language,
 ) -> Element<'a, Message> {
     ui_subtle(
         row![
@@ -4539,8 +5182,13 @@ fn permission_row<'a>(
             ]
             .spacing(2)
             .width(Length::Fill),
-            badge("Not granted", palette.amber, palette.amber_soft, palette),
-            secondary_button("Open Settings", None, false, palette),
+            badge(
+                tr(lang, TextKey::NotGranted),
+                palette.amber,
+                palette.amber_soft,
+                palette
+            ),
+            secondary_button(tr(lang, TextKey::OpenSettingsBtn), None, false, palette),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -4562,21 +5210,6 @@ fn human_bytes(bytes: u64) -> String {
 
 fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
     let lang = ui.lang();
-    let mut tabs_a = row![].spacing(4);
-    let mut tabs_b = row![].spacing(4);
-    for (index, tab) in SettingsTab::ALL.into_iter().enumerate() {
-        let control = secondary_button(
-            tr(lang, tab.key()),
-            Some(Message::OpenSettings(tab)),
-            ui.settings_tab == tab,
-            palette,
-        );
-        if index < 5 {
-            tabs_a = tabs_a.push(control);
-        } else {
-            tabs_b = tabs_b.push(control);
-        }
-    }
     let body = match ui.settings_tab {
         SettingsTab::General => settings_general(ui, palette),
         SettingsTab::Allowances => settings_info(
@@ -4584,13 +5217,10 @@ fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
             &[
                 (
                     "Menu-bar allowances",
-                    "Provider quota cards and refresh policy are configured by plugins.",
+                    tr(lang, TextKey::AllowancesMenuBarBody),
                 ),
-                ("Currency", "USD · inherited from settings.json"),
-                (
-                    "Alert channels",
-                    "Telegram, Discord, Bark and webhook settings stay in settings.json.",
-                ),
+                ("Currency", tr(lang, TextKey::CurrencyBody)),
+                ("Alert channels", tr(lang, TextKey::AlertChannelsBody)),
             ],
             palette,
         ),
@@ -4631,7 +5261,7 @@ fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
                         || ui.snapshot.masking.personal
                         || ui.snapshot.masking.rules > 0
                     {
-                        "Enabled rules are configured in settings.json"
+                        tr(lang, TextKey::MaskingEnabledDesc)
                     } else {
                         tr(lang, TextKey::PrivacyMaskingDesc)
                     },
@@ -4654,11 +5284,8 @@ fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
         SettingsTab::Observability => settings_info(
             "Observability",
             &[
-                ("Current gateway", "In-memory ledger counters are live."),
-                (
-                    "Telemetry export",
-                    "OpenTelemetry exporter remains a later phase.",
-                ),
+                ("Current gateway", tr(lang, TextKey::ObsCurrentBody)),
+                ("Telemetry export", tr(lang, TextKey::ObsTelemetryBody)),
             ],
             palette,
         ),
@@ -4698,11 +5325,11 @@ fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, M
         page_header(
             ui,
             tr(lang, TextKey::Settings),
-            "Appearance, language, isolated runtime and application information",
+            tr(lang, TextKey::SettingsSub),
             palette,
             false,
         ),
-        ui_card(column![tabs_a, tabs_b].spacing(6), palette),
+        space::vertical().height(6.0),
         space::vertical().height(12),
         body,
     ]
@@ -4929,13 +5556,13 @@ fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
                     tr(lang, TextKey::ConfigDirectory),
                     short_path(&ui.snapshot.config_dir),
                     ui.snapshot.config_dir.clone(),
-                    palette
+                    palette,
                 ),
                 metric_card(
                     tr(lang, TextKey::GatewayPort),
                     settings.port.to_string(),
                     format!("http://127.0.0.1:{}", settings.port),
-                    palette
+                    palette,
                 ),
                 metric_card(
                     tr(lang, TextKey::Memory),
@@ -4944,8 +5571,8 @@ fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_
                         .as_ref()
                         .map(|sample| format!("{:.1} MiB", sample.rss_mib()))
                         .unwrap_or_else(|| "—".to_string()),
-                    "current process RSS",
-                    palette
+                    tr(lang, TextKey::LastSample),
+                    palette,
                 ),
             ]
             .spacing(10),
@@ -5079,7 +5706,7 @@ fn settings_about(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
                             .as_ref()
                             .map(|sample| format!("{:.1} MiB", sample.rss_mib()))
                             .unwrap_or_else(|| "—".to_string()),
-                        "current process RSS",
+                        tr(lang, TextKey::LastSample),
                         palette
                     ),
                     metric_card("Fonts", "0 bytes", "system font stacks only", palette),
@@ -5113,7 +5740,7 @@ fn settings_about(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, 
                     text(if ui.snapshot.gateway.running {
                         ui.snapshot.gateway.addr.as_deref().unwrap_or("running")
                     } else {
-                        "stopped"
+                        tr(lang, TextKey::StoppedWord)
                     })
                     .size(11.5)
                     .color(color(palette.muted)),

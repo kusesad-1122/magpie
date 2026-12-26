@@ -210,6 +210,14 @@ pub struct SemanticPalette {
     pub sel: &'static str,
     /// Floating popover background (`--pop-bg`).
     pub pop_bg: &'static str,
+    /// Ink of the chosen/open row (`--mark`, graphite `--fg` by default).
+    pub mark: &'static str,
+    /// Quiet control text (`--ctl-fg`).
+    pub ctl_fg: &'static str,
+    /// Segmented-control track (`--seg-track`).
+    pub seg_track: &'static str,
+    /// Segmented-control thumb (`--seg-thumb`).
+    pub seg_thumb: &'static str,
     /// Chart series colours after applying the Colorblind preference.
     pub series: [&'static str; 7],
 }
@@ -223,6 +231,8 @@ impl SemanticPalette {
             return self;
         }
         if self.bg == "#1a1a1e" {
+            self.mark = "#ffffff";
+            self.ctl_fg = "#d6d6e0";
             self.fg = "#ffffff";
             self.fg_2 = "#e6e6ed";
             self.muted = "#c9c9d3";
@@ -230,6 +240,8 @@ impl SemanticPalette {
             self.line = "#666672";
             self.line_2 = "#52525e";
         } else {
+            self.mark = "#000000";
+            self.ctl_fg = "#33333a";
             self.fg = "#000000";
             self.fg_2 = "#292930";
             self.muted = "#44444d";
@@ -267,6 +279,10 @@ impl SemanticPalette {
             pill_hover: "#e9e9ee",
             sel: "#ecebfb",
             pop_bg: "rgba(255, 255, 255, .94)",
+            mark: "#1c1c21",
+            ctl_fg: "#63636b",
+            seg_track: "#e6e6eb",
+            seg_thumb: "#ffffff",
             series: [
                 "#2563eb", "#d97706", "#059669", "#db2777", "#0891b2", "#7c3aed", "#64748b",
             ],
@@ -300,6 +316,10 @@ impl SemanticPalette {
             pill_hover: "#36363d",
             sel: "#33345a",
             pop_bg: "rgba(38, 38, 43, .96)",
+            mark: "#ededf1",
+            ctl_fg: "#a1a1aa",
+            seg_track: "rgba(255, 255, 255, .035)",
+            seg_thumb: "rgba(255, 255, 255, .15)",
             series: [
                 "#60a5fa", "#fbbf24", "#34d399", "#f472b6", "#22d3ee", "#a78bfa", "#94a3b8",
             ],

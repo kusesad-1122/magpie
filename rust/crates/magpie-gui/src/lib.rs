@@ -10,6 +10,7 @@ pub mod desktop_backend;
 pub mod fonts;
 pub mod icons;
 pub mod omarchy;
+pub mod pixel_align;
 pub mod ramuse;
 pub mod uilang;
 
@@ -21,6 +22,9 @@ pub use desktop::{
     CloseReport, DesktopApp, DesktopConfig, DesktopMode, DesktopUiState, run_desktop,
 };
 pub use desktop_backend::{DataSnapshot, RuntimeController, RuntimeSnapshot, SettingsView, View};
+pub use pixel_align::{
+    PixelOffset, Rect as PixelRect, compose_side_by_side, measure_element_pixel_offset,
+};
 
 /// The only renderer backend enabled for the desktop window.
 pub const RENDERER_BACKEND: &str = "iced/tiny-skia";
