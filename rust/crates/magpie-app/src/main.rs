@@ -8,6 +8,7 @@
 mod parity;
 mod phase1;
 mod phase2;
+mod phase3;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -20,7 +21,7 @@ use magpie_core::{
     CONFIG_DIR_ENV, config_dir, default_rules, list_go_packages, scan_secrets, verify_repo_state,
 };
 use magpie_gui::design_tokens::render_markdown;
-use magpie_gui::{RENDERER_BACKEND, extract_design_tokens};
+use magpie_gui::{DesktopMode, RENDERER_BACKEND, extract_design_tokens};
 use magpie_storage::{write_atomic, write_safe_gitignore};
 
 type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -32,8 +33,17 @@ type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
     about = "MagpieRS CLI: baseline verification and lifecycle coordinator"
 )]
 struct Cli {
+    /// Isolated config directory for the default menu-bar launch.
+    #[arg(long)]
+    config_dir: Option<PathBuf>,
+    /// Gateway listen host for the default menu-bar launch.
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+    /// Isolated gateway port for the default menu-bar launch.
+    #[arg(long, default_value_t = 13425)]
+    port: u16,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -154,6 +164,30 @@ enum Commands {
         #[command(subcommand)]
         command: PluginsCommand,
     },
+    /// Open the native iced window with the menu-bar daemon running (Phase 3).
+    Gui {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Gateway listen host.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Isolated gateway port (13425 reserved for acceptance).
+        #[arg(long, default_value_t = 13425)]
+        port: u16,
+    },
+    /// Start as a menu-bar-only daemon with no windows (Phase 3).
+    Tray {
+        /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Gateway listen host.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Isolated gateway port (13425 reserved for acceptance).
+        #[arg(long, default_value_t = 13425)]
+        port: u16,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -228,7 +262,16 @@ enum CallerKeyCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli.command) {
+    let result = match cli.command {
+        Some(command) => run(command),
+        None => phase3::cmd_desktop(
+            cli.config_dir.as_deref(),
+            &cli.host,
+            cli.port,
+            DesktopMode::Tray,
+        ),
+    };
+    match result {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");
@@ -244,9 +287,7 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             println!("renderer: {RENDERER_BACKEND}");
             println!("config_dir: {}", config_dir().display());
             println!("config_override_env: {CONFIG_DIR_ENV}");
-            println!(
-                "phase: 2 (plugin protocol, Bun host, rquickjs middleware, gateway data plane; gui pending)"
-            );
+            println!("phase: 3 (iced tiny-skia native desktop, tray daemon, gateway lifecycle)");
             Ok(ExitCode::SUCCESS)
         }
         Commands::VerifyRepo {
@@ -362,6 +403,16 @@ fn run(command: Commands) -> AppResult<ExitCode> {
                 phase2::cmd_plugins_status(config_dir.as_deref(), json)
             }
         },
+        Commands::Gui {
+            config_dir,
+            host,
+            port,
+        } => phase3::cmd_desktop(config_dir.as_deref(), &host, port, DesktopMode::Gui),
+        Commands::Tray {
+            config_dir,
+            host,
+            port,
+        } => phase3::cmd_desktop(config_dir.as_deref(), &host, port, DesktopMode::Tray),
     }
 }
 

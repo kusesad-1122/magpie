@@ -1,0 +1,1271 @@
+//! Thread-safe desktop data source and gateway controller.
+//!
+//! The UI state receives only redacted DTOs. Secrets stay in configuration
+//! files and are never cloned into the window state or rendered strings.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use magpie_core::{
+    GATEWAY_FILE, LibraryConfig, Provider, ProvidersConfig, RoutingGroup, Settings, load_library,
+    load_providers, load_settings, save_providers, save_settings,
+};
+use magpie_gateway::{GatewayRuntime, GatewayState, LedgerSnapshot};
+use magpie_plugin_bun::{
+    BunRuntime, PackageManager, PluginHostManager, list_installed, load_plugin_providers,
+};
+use magpie_storage::Database;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::design_tokens::{SemanticPalette, ThemePreference};
+use crate::ramuse::{MemorySample, sample_current_process};
+use crate::uilang::{Language, pick};
+
+/// Top-level navigation, in the exact order of `index.html`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum View {
+    /// Agent connections (Phase 4 backend).
+    Agents,
+    /// Agent sessions (Phase 4 backend).
+    Sessions,
+    /// Shared library (only existing library.json is read in Phase 3).
+    Library,
+    /// Artifact catalogue (Phase 4 backend).
+    Artifacts,
+    /// Provider accounts and keys.
+    #[default]
+    Providers,
+    /// Routing overview.
+    Routing,
+    /// Routing groups.
+    Groups,
+    /// Running gateway and connection guide.
+    Gateway,
+    /// Usage ledger.
+    Usage,
+    /// Masking overview (Phase 4 backend).
+    Masking,
+    /// Installed plugins and discovery shell.
+    Plugins,
+    /// Skydive controls shell (Phase 4 backend).
+    Skydive,
+}
+
+impl View {
+    /// Every primary view.
+    pub const ALL: [View; 12] = [
+        View::Agents,
+        View::Sessions,
+        View::Library,
+        View::Artifacts,
+        View::Providers,
+        View::Routing,
+        View::Groups,
+        View::Gateway,
+        View::Usage,
+        View::Masking,
+        View::Plugins,
+        View::Skydive,
+    ];
+
+    /// Stable `data-view` identifier from upstream.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Agents => "agents",
+            Self::Sessions => "sessions",
+            Self::Library => "library",
+            Self::Artifacts => "artifacts",
+            Self::Providers => "providers",
+            Self::Routing => "routing",
+            Self::Groups => "groups",
+            Self::Gateway => "gateway",
+            Self::Usage => "usage",
+            Self::Masking => "masking",
+            Self::Plugins => "plugins",
+            Self::Skydive => "skydive",
+        }
+    }
+
+    /// Whether the view has its real Phase 1/2 backend wired.
+    pub const fn has_live_backend(self) -> bool {
+        matches!(
+            self,
+            Self::Providers
+                | Self::Routing
+                | Self::Groups
+                | Self::Gateway
+                | Self::Plugins
+                | Self::Usage
+        )
+    }
+}
+
+/// Settings values safe to keep in the UI state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsView {
+    /// Saved appearance preference.
+    pub theme: ThemePreference,
+    /// Saved language preference (`system`, `zh`, `en`, ...).
+    pub language: String,
+    /// Effective UI language.
+    pub effective_language: Language,
+    /// Colorblind-safe chart palette.
+    pub colorblind: bool,
+    /// Reduce motion preference.
+    pub reduce_motion: bool,
+    /// UI text scale percentage accepted by the upstream settings UI.
+    pub text_size: i64,
+    /// Tray click behavior (`panel` or `window`).
+    pub tray: String,
+    /// Increased contrast preference.
+    pub contrast: String,
+    /// Whether the decorative loading bird is allowed.
+    pub no_bird: bool,
+    /// Dock visibility preference (`on`, `window` or `off`).
+    pub dock: String,
+    /// Custom accent override stored by upstream (hex or empty for theme).
+    pub accent: String,
+    /// Configured gateway port.
+    pub port: u16,
+    /// LAN sharing switch.
+    pub lan: bool,
+    /// Optional gateway mode string.
+    pub gateway_mode: Option<String>,
+    /// Retry count from settings.
+    pub retry_count: Option<i64>,
+    /// Retry codes from settings.
+    pub retry_codes: Option<String>,
+}
+
+impl SettingsView {
+    /// Read only non-secret fields from the full settings document.
+    pub fn from_settings(settings: &Settings, system_locale: &str) -> Self {
+        let language = settings
+            .lang
+            .clone()
+            .unwrap_or_else(|| "system".to_string());
+        Self {
+            theme: ThemePreference::parse(settings.theme.as_deref()),
+            effective_language: pick(&language, system_locale),
+            language,
+            colorblind: settings.colorblind.unwrap_or(false),
+            reduce_motion: settings.reduce_motion.unwrap_or(false),
+            text_size: settings.text_size.unwrap_or(100),
+            tray: settings.tray.clone().unwrap_or_else(|| "panel".to_string()),
+            contrast: settings
+                .contrast
+                .clone()
+                .unwrap_or_else(|| "normal".to_string()),
+            no_bird: settings.no_bird.unwrap_or(false),
+            dock: if settings.dock_never.unwrap_or(false) {
+                "off".to_string()
+            } else if settings.dock_window.unwrap_or(false) {
+                "window".to_string()
+            } else if settings.dock.unwrap_or(false) {
+                "on".to_string()
+            } else {
+                "window".to_string()
+            },
+            accent: settings.accent.clone().unwrap_or_default(),
+            port: settings
+                .port
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port >= 1024)
+                .unwrap_or(13425),
+            lan: settings.lan.unwrap_or(false),
+            gateway_mode: settings.gateway_mode.clone(),
+            retry_count: settings.retry_count,
+            retry_codes: settings.retry_codes.clone(),
+        }
+    }
+}
+
+/// Redacted provider row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderRow {
+    /// Provider id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Optional upstream SVG icon filename.
+    pub icon: Option<String>,
+    /// Advertised model ids.
+    pub models: Vec<String>,
+    /// Configured base URLs/protocol labels (never credentials).
+    pub protocols: Vec<String>,
+    /// Whether the provider is active.
+    pub active: bool,
+    /// Whether the row came from a plugin.
+    pub plugin: bool,
+}
+
+/// Redacted routing-group row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRow {
+    /// Group id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Member provider/model identifiers.
+    pub members: Vec<String>,
+    /// Optional routing strategy.
+    pub routing: Option<String>,
+    /// Whether disabled.
+    pub disabled: bool,
+}
+
+/// One installed plugin row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginRow {
+    /// Package name.
+    pub name: String,
+    /// Package version.
+    pub version: String,
+    /// Whether package declares a gateway hook.
+    pub gateway_hook: bool,
+}
+
+/// Gateway and ledger data copied for painting.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GatewaySnapshot {
+    /// Whether the in-process gateway is running.
+    pub running: bool,
+    /// Bound address.
+    pub addr: Option<String>,
+    /// Last startup/stop error.
+    pub error: Option<String>,
+    /// Number of active providers.
+    pub providers: usize,
+    /// Number of advertised models.
+    pub models: usize,
+    /// Current in-flight requests.
+    pub in_flight: u64,
+    /// Settled requests in this process.
+    pub requests: u64,
+    /// Settled tokens in this process.
+    pub tokens: u64,
+    /// Settled cost in USD.
+    pub cost_usd: f64,
+    /// Whether the Bun plugin host is running.
+    pub host_running: bool,
+    /// Bun host RSS bytes.
+    pub host_rss_bytes: u64,
+}
+
+/// Safe data snapshot consumed by every view.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DataSnapshot {
+    /// Isolated config directory.
+    pub config_dir: String,
+    /// Non-secret settings subset.
+    pub settings: SettingsView,
+    /// Providers, including turned-off rows separately marked.
+    pub providers: Vec<ProviderRow>,
+    /// Routing groups.
+    pub groups: Vec<GroupRow>,
+    /// Installed plugins.
+    pub plugins: Vec<PluginRow>,
+    /// Dynamic plugin providers.
+    pub dynamic_providers: usize,
+    /// Gateway and ledger state.
+    pub gateway: GatewaySnapshot,
+    /// Counts from `library.json`.
+    pub library_counts: BTreeMap<String, usize>,
+    /// Rows readable from `<config>/usage.db` (never created just to read).
+    pub usage_rows: i64,
+    /// Artifact document count from `usage.db`.
+    pub artifact_docs: i64,
+    /// Artifact document bytes from `usage.db`.
+    pub artifact_bytes: i64,
+    /// Current-process RSS snapshot.
+    pub memory: Option<MemorySample>,
+    /// Non-secret load warnings.
+    pub warnings: Vec<String>,
+}
+
+/// Editable provider fields. The API key is deliberately omitted from
+/// `Debug` output; an empty key while editing means "keep the stored key".
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProviderDraft {
+    /// Provider id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// OpenAI-compatible chat URL. Blank while editing keeps the old URL.
+    pub base_url: String,
+    /// Comma- or newline-separated model ids.
+    pub models: String,
+    /// New API key. Never prefilled into UI state.
+    pub key: String,
+    /// Whether an existing provider is being edited.
+    pub editing: bool,
+}
+
+impl fmt::Debug for ProviderDraft {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderDraft")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("base_url", &"<redacted-or-empty>")
+            .field("models", &self.models)
+            .field("key", &self.key.chars().count())
+            .field("editing", &self.editing)
+            .finish()
+    }
+}
+
+impl ProviderDraft {
+    /// Create a blank new-provider draft.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Create an edit draft without copying any credential into the UI.
+    pub fn editing(row: &ProviderRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            base_url: String::new(),
+            models: row.models.join(", "),
+            key: String::new(),
+            editing: true,
+        }
+    }
+}
+
+/// Editable routing-group fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupDraft {
+    /// Group id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Comma- or newline-separated member ids.
+    pub members: String,
+    /// Optional routing strategy.
+    pub routing: String,
+    /// Whether an existing group is being edited.
+    pub editing: bool,
+}
+
+impl GroupDraft {
+    /// Create an edit draft from a redacted row.
+    pub fn editing(row: &GroupRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            members: row.members.join(", "),
+            routing: row.routing.clone().unwrap_or_default(),
+            editing: true,
+        }
+    }
+}
+
+impl Default for SettingsView {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::System,
+            language: "system".to_string(),
+            effective_language: Language::Zh,
+            colorblind: false,
+            reduce_motion: false,
+            text_size: 100,
+            tray: "panel".to_string(),
+            contrast: "normal".to_string(),
+            no_bird: false,
+            dock: "window".to_string(),
+            accent: String::new(),
+            port: 13425,
+            lan: false,
+            gateway_mode: None,
+            retry_count: None,
+            retry_codes: None,
+        }
+    }
+}
+
+impl DataSnapshot {
+    /// Current palette resolved from settings and system appearance.
+    pub fn palette(&self, system_is_dark: bool) -> SemanticPalette {
+        SemanticPalette::resolve(
+            self.settings.theme,
+            self.settings.colorblind,
+            system_is_dark,
+        )
+        .with_increased_contrast(self.settings.contrast == "more")
+    }
+}
+
+/// Read a redacted snapshot from an isolated directory.
+pub fn load_data_snapshot(
+    config_dir: &Path,
+    runtime: &RuntimeSnapshot,
+    system_locale: &str,
+) -> DataSnapshot {
+    let mut warnings = Vec::new();
+    let settings_doc =
+        load_settings(&config_dir.join(magpie_core::SETTINGS_FILE)).unwrap_or_else(|error| {
+            warnings.push(format!("settings.json: {error}"));
+            Settings::default()
+        });
+    let settings = SettingsView::from_settings(&settings_doc, system_locale);
+    let providers_doc = load_providers(&config_dir.join(magpie_core::PROVIDERS_FILE))
+        .unwrap_or_else(|error| {
+            warnings.push(format!("providers.json: {error}"));
+            ProvidersConfig::default()
+        });
+    let (mut providers, groups) = provider_rows(&providers_doc);
+
+    match load_plugin_providers(config_dir) {
+        Ok(plugin_providers) => {
+            for entry in plugin_providers {
+                let models = entry.model_ids();
+                let name = entry.name.clone().unwrap_or_else(|| entry.id.clone());
+                providers.push(ProviderRow {
+                    id: entry.id.clone(),
+                    name,
+                    icon: Some("openai.svg".to_string()),
+                    models,
+                    protocols: vec!["plugin".to_string()],
+                    active: true,
+                    plugin: true,
+                });
+            }
+        }
+        Err(error) => warnings.push(format!("plugin-providers.json: {error}")),
+    }
+    let dynamic_providers = providers.iter().filter(|row| row.plugin).count();
+
+    let plugins = list_installed(config_dir)
+        .map(|packages| {
+            packages
+                .into_iter()
+                .filter(|package| package.is_plugin())
+                .map(|package| {
+                    let gateway_hook = package.gateway_path().is_some();
+                    PluginRow {
+                        name: package.name,
+                        version: package.version,
+                        gateway_hook,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_else(|error| {
+            warnings.push(format!("plugins: {error}"));
+            Vec::new()
+        });
+    let library_counts = load_library(&config_dir.join(magpie_core::LIBRARY_FILE))
+        .map(|library| library_counts(&library))
+        .unwrap_or_else(|error| {
+            warnings.push(format!("library.json: {error}"));
+            BTreeMap::new()
+        });
+    let (usage_rows, artifact_docs, artifact_bytes) = database_counts(&config_dir.join("usage.db"));
+    let memory = sample_current_process().ok();
+    DataSnapshot {
+        config_dir: config_dir.display().to_string(),
+        settings,
+        providers,
+        groups,
+        plugins,
+        dynamic_providers,
+        gateway: runtime.gateway.clone(),
+        library_counts,
+        usage_rows,
+        artifact_docs,
+        artifact_bytes,
+        memory,
+        warnings,
+    }
+}
+
+fn provider_rows(config: &ProvidersConfig) -> (Vec<ProviderRow>, Vec<GroupRow>) {
+    let providers = config
+        .providers
+        .iter()
+        .flatten()
+        .map(|provider| {
+            let mut protocols = Vec::new();
+            if provider.chat.is_some() {
+                protocols.push("chat".to_string());
+            }
+            if provider.responses.is_some() {
+                protocols.push("responses".to_string());
+            }
+            if provider.anthropic.is_some() {
+                protocols.push("anthropic".to_string());
+            }
+            if provider.gemini.is_some() {
+                protocols.push("gemini".to_string());
+            }
+            ProviderRow {
+                id: provider.id.clone().unwrap_or_default(),
+                name: provider
+                    .display_name
+                    .clone()
+                    .or_else(|| provider.name.clone())
+                    .or_else(|| provider.id.clone())
+                    .unwrap_or_else(|| "Unnamed provider".to_string()),
+                icon: provider.icon.clone(),
+                models: provider.model_ids(),
+                protocols,
+                active: !provider.is_off() && !provider.hidden.unwrap_or(false),
+                plugin: false,
+            }
+        })
+        .collect();
+    let groups = config
+        .groups
+        .iter()
+        .flatten()
+        .map(|group| GroupRow {
+            id: group.id.clone().unwrap_or_default(),
+            name: group
+                .name
+                .clone()
+                .or_else(|| group.id.clone())
+                .unwrap_or_else(|| "Unnamed group".to_string()),
+            members: group.members.clone().unwrap_or_default(),
+            routing: group.routing.clone(),
+            disabled: group.disabled.unwrap_or(false),
+        })
+        .collect();
+    (providers, groups)
+}
+
+fn library_counts(library: &LibraryConfig) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    counts.insert(
+        "MCP servers".to_string(),
+        library.mcp.as_ref().map_or(0, Vec::len),
+    );
+    counts.insert(
+        "Skills".to_string(),
+        library.skills.as_ref().map_or(0, Vec::len),
+    );
+    counts.insert(
+        "Projects".to_string(),
+        library.projects.as_ref().map_or(0, Vec::len),
+    );
+    counts.insert(
+        "Hooks".to_string(),
+        library.hooks.as_ref().map_or(0, Vec::len),
+    );
+    counts.insert(
+        "Environment variables".to_string(),
+        library.env.as_ref().map_or(0, Vec::len),
+    );
+    counts.insert(
+        "Subagents".to_string(),
+        library.subagents.as_ref().map_or(0, Vec::len),
+    );
+    counts.insert(
+        "Slash commands".to_string(),
+        library.commands.as_ref().map_or(0, Vec::len),
+    );
+    counts.insert(
+        "Rules".to_string(),
+        library.rules.as_ref().map_or(0, Vec::len),
+    );
+    counts
+}
+
+fn database_counts(path: &Path) -> (i64, i64, i64) {
+    if !path.is_file() {
+        return (0, 0, 0);
+    }
+    let Ok(database) = Database::open(path) else {
+        return (0, 0, 0);
+    };
+    let usage = database.usage_count().unwrap_or(0);
+    let (docs, bytes) = database.artifact_totals().unwrap_or((0, 0));
+    (usage, docs, bytes)
+}
+
+/// Persist one UI setting while preserving every other known, unknown and
+/// secret field in `settings.json`.
+pub fn persist_settings(
+    config_dir: &Path,
+    system_locale: &str,
+    update: impl FnOnce(&mut Settings),
+) -> Result<SettingsView, String> {
+    let path = config_dir.join(magpie_core::SETTINGS_FILE);
+    let mut settings =
+        load_settings(&path).map_err(|error| format!("failed to read settings.json: {error}"))?;
+    update(&mut settings);
+    save_settings(&path, &settings)
+        .map_err(|error| format!("failed to save settings.json: {error}"))?;
+    let reloaded =
+        load_settings(&path).map_err(|error| format!("failed to reload settings.json: {error}"))?;
+    Ok(SettingsView::from_settings(&reloaded, system_locale))
+}
+
+/// Update theme, language and Colorblind preferences as one atomic save.
+pub fn persist_appearance(
+    config_dir: &Path,
+    system_locale: &str,
+    theme: ThemePreference,
+    language: &str,
+    colorblind: bool,
+) -> Result<SettingsView, String> {
+    persist_settings(config_dir, system_locale, |settings| {
+        settings.theme = Some(theme.as_str().to_string());
+        settings.lang = Some(language.to_string());
+        settings.colorblind = Some(colorblind);
+    })
+}
+
+/// Update gateway port and LAN switch.
+pub fn persist_gateway_settings(
+    config_dir: &Path,
+    system_locale: &str,
+    port: u16,
+    lan: bool,
+) -> Result<SettingsView, String> {
+    if port < 1024 {
+        return Err("gateway port must be between 1024 and 65535".to_string());
+    }
+    persist_settings(config_dir, system_locale, |settings| {
+        settings.port = Some(i64::from(port));
+        settings.lan = Some(lan);
+    })
+}
+
+fn split_list(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in value
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        if !out.iter().any(|existing| existing == item) {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
+fn validate_id(id: &str, noun: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return Err(format!("{noun} id must be a nonempty, control-free name"));
+    }
+    Ok(())
+}
+
+/// Add or update one provider, preserving unrelated document fields and
+/// every stored secret not explicitly replaced by the draft.
+pub fn save_provider_draft(config_dir: &Path, draft: &ProviderDraft) -> Result<(), String> {
+    let path = config_dir.join(magpie_core::PROVIDERS_FILE);
+    let mut document =
+        load_providers(&path).map_err(|error| format!("failed to read providers.json: {error}"))?;
+    let id = draft.id.trim();
+    validate_id(id, "provider")?;
+    if id.chars().any(char::is_whitespace) {
+        return Err("provider id must not contain whitespace".to_string());
+    }
+    let models = split_list(&draft.models);
+    let base_url = draft.base_url.trim();
+    let entries = document.providers.get_or_insert_with(Vec::new);
+    if draft.editing {
+        let provider = entries
+            .iter_mut()
+            .find(|provider| provider.id.as_deref() == Some(id))
+            .ok_or_else(|| format!("provider '{id}' is no longer present in providers.json"))?;
+        let name = draft.name.trim();
+        if !name.is_empty() {
+            provider.name = Some(name.to_string());
+            if provider.display_name.is_some() {
+                provider.display_name = Some(name.to_string());
+            }
+        }
+        provider.models = Some(models);
+        if !base_url.is_empty() {
+            provider.chat = Some(base_url.to_string());
+        }
+        if !draft.key.is_empty() {
+            provider.key = Some(draft.key.clone());
+        }
+    } else {
+        if entries
+            .iter()
+            .any(|provider| provider.id.as_deref() == Some(id))
+        {
+            return Err(format!("provider '{id}' already exists"));
+        }
+        if base_url.is_empty() {
+            return Err("a new provider needs a chat base URL".to_string());
+        }
+        let name = draft.name.trim();
+        entries.push(Provider {
+            id: Some(id.to_string()),
+            name: Some(if name.is_empty() { id } else { name }.to_string()),
+            display_name: (!name.is_empty()).then(|| name.to_string()),
+            chat: Some(base_url.to_string()),
+            models: Some(models),
+            key: (!draft.key.is_empty()).then(|| draft.key.clone()),
+            off: Some(false),
+            ..Provider::default()
+        });
+    }
+    save_providers(&path, &document)
+        .map_err(|error| format!("failed to save providers.json: {error}"))
+}
+
+/// Enable or disable one provider while retaining all other fields.
+pub fn set_provider_active(config_dir: &Path, id: &str, active: bool) -> Result<(), String> {
+    let path = config_dir.join(magpie_core::PROVIDERS_FILE);
+    let mut document =
+        load_providers(&path).map_err(|error| format!("failed to read providers.json: {error}"))?;
+    let provider = document
+        .providers
+        .as_mut()
+        .and_then(|providers| {
+            providers
+                .iter_mut()
+                .find(|provider| provider.id.as_deref() == Some(id))
+        })
+        .ok_or_else(|| format!("provider '{id}' is not stored in providers.json"))?;
+    provider.off = Some(!active);
+    save_providers(&path, &document)
+        .map_err(|error| format!("failed to save providers.json: {error}"))
+}
+
+/// Add or update one routing group while preserving unknown fields.
+pub fn save_group_draft(config_dir: &Path, draft: &GroupDraft) -> Result<(), String> {
+    let path = config_dir.join(magpie_core::PROVIDERS_FILE);
+    let mut document =
+        load_providers(&path).map_err(|error| format!("failed to read providers.json: {error}"))?;
+    let id = draft.id.trim();
+    validate_id(id, "group")?;
+    if id.chars().any(char::is_whitespace) {
+        return Err("group id must not contain whitespace".to_string());
+    }
+    let members = split_list(&draft.members);
+    let routing = (!draft.routing.trim().is_empty()).then(|| draft.routing.trim().to_string());
+    let entries = document.groups.get_or_insert_with(Vec::new);
+    if draft.editing {
+        let group = entries
+            .iter_mut()
+            .find(|group| group.id.as_deref() == Some(id))
+            .ok_or_else(|| format!("group '{id}' is no longer present in providers.json"))?;
+        if !draft.name.trim().is_empty() {
+            group.name = Some(draft.name.trim().to_string());
+        }
+        group.members = Some(members);
+        group.routing = routing;
+    } else {
+        if entries.iter().any(|group| group.id.as_deref() == Some(id)) {
+            return Err(format!("group '{id}' already exists"));
+        }
+        let name = draft.name.trim();
+        entries.push(RoutingGroup {
+            id: Some(id.to_string()),
+            name: Some(if name.is_empty() { id } else { name }.to_string()),
+            members: Some(members),
+            routing,
+            disabled: Some(false),
+            ..RoutingGroup::default()
+        });
+    }
+    save_providers(&path, &document)
+        .map_err(|error| format!("failed to save providers.json: {error}"))
+}
+
+/// Enable or disable one routing group while retaining all other fields.
+pub fn set_group_active(config_dir: &Path, id: &str, active: bool) -> Result<(), String> {
+    let path = config_dir.join(magpie_core::PROVIDERS_FILE);
+    let mut document =
+        load_providers(&path).map_err(|error| format!("failed to read providers.json: {error}"))?;
+    let group = document
+        .groups
+        .as_mut()
+        .and_then(|groups| {
+            groups
+                .iter_mut()
+                .find(|group| group.id.as_deref() == Some(id))
+        })
+        .ok_or_else(|| format!("group '{id}' is not stored in providers.json"))?;
+    group.disabled = Some(!active);
+    save_providers(&path, &document)
+        .map_err(|error| format!("failed to save providers.json: {error}"))
+}
+
+/// Remove an installed plugin package through the Phase 2 Bun manager.
+pub async fn remove_plugin_package(config_dir: PathBuf, name: String) -> Result<(), String> {
+    let runtime = tokio::task::spawn_blocking(BunRuntime::require)
+        .await
+        .map_err(|error| format!("Bun discovery task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    PackageManager::from_runtime(&config_dir, &runtime)
+        .remove(&name)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+type RuntimeCommand = StartCommand;
+
+#[derive(Debug)]
+enum StartCommand {
+    Start {
+        host: String,
+        port: u16,
+        serves: String,
+    },
+    Stop,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeSnapshot {
+    /// Live gateway figures.
+    pub gateway: GatewaySnapshot,
+    /// Monotonic completion counter for tests.
+    pub generation: u64,
+}
+
+#[derive(Default)]
+struct RuntimeShared {
+    state: Option<Arc<GatewayState>>,
+    host: Option<Arc<PluginHostManager>>,
+    addr: Option<String>,
+    serves: Option<String>,
+    error: Option<String>,
+    generation: u64,
+}
+
+/// Owns the background Tokio runtime that can start and stop one gateway.
+pub struct RuntimeController {
+    commands: UnboundedSender<RuntimeCommand>,
+    shared: Arc<Mutex<RuntimeShared>>,
+    worker: Option<JoinHandle<()>>,
+    defaults: Arc<Mutex<RuntimeDefaults>>,
+}
+
+#[derive(Debug, Clone)]
+struct RuntimeDefaults {
+    host: String,
+    port: u16,
+    serves: String,
+}
+
+impl RuntimeController {
+    /// Spawn the lightweight command worker. No gateway starts until requested.
+    pub fn new(config_dir: PathBuf, host: String, port: u16, serves: &str) -> Self {
+        let (commands, receiver) = unbounded_channel();
+        let shared = Arc::new(Mutex::new(RuntimeShared::default()));
+        let worker_shared = shared.clone();
+        let worker = std::thread::Builder::new()
+            .name("magpie-gateway-runtime".to_string())
+            .spawn(move || run_runtime_worker(config_dir, receiver, worker_shared))
+            .expect("spawn gateway runtime thread");
+        let defaults = Arc::new(Mutex::new(RuntimeDefaults {
+            host,
+            port,
+            serves: serves.to_string(),
+        }));
+        Self {
+            commands,
+            shared,
+            worker: Some(worker),
+            defaults,
+        }
+    }
+
+    /// Request gateway start on the configured host/port.
+    pub fn start(&self) {
+        let defaults = self
+            .defaults
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let _ = self.commands.send(RuntimeCommand::Start {
+            host: defaults.host,
+            port: defaults.port,
+            serves: defaults.serves,
+        });
+    }
+
+    /// Change the port used by the next start.
+    pub fn set_port(&self, port: u16) {
+        self.defaults
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .port = port;
+    }
+
+    /// Change the listen host used by the next start (for LAN sharing).
+    pub fn set_host(&self, host: &str) {
+        self.defaults
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .host = host.to_string();
+    }
+
+    /// Request gateway shutdown and plugin-host cleanup.
+    pub fn stop(&self) {
+        let _ = self.commands.send(RuntimeCommand::Stop);
+    }
+
+    /// Stop, then start with the current defaults (used after a port change).
+    pub fn restart(&self) {
+        self.stop();
+        self.start();
+    }
+
+    /// Whether the bound listener is currently announced as running.
+    pub fn is_running(&self) -> bool {
+        self.shared
+            .lock()
+            .map(|guard| guard.state.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Redacted live gateway snapshot.
+    pub fn snapshot(&self) -> RuntimeSnapshot {
+        let (state, host, addr, error, generation) = {
+            let guard = self
+                .shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                guard.state.clone(),
+                guard.host.clone(),
+                guard.addr.clone(),
+                guard.error.clone(),
+                guard.generation,
+            )
+        };
+        let mut gateway = GatewaySnapshot {
+            running: state.is_some(),
+            addr,
+            error,
+            ..GatewaySnapshot::default()
+        };
+        if let Some(state) = state {
+            let ledger: LedgerSnapshot = state.ledger.total_snapshot();
+            gateway.providers = state.provider_ids().len();
+            gateway.models = state.models().len();
+            gateway.in_flight = ledger.in_flight;
+            gateway.requests = ledger.requests;
+            gateway.tokens = ledger.used_tokens;
+            gateway.cost_usd = ledger.cost_usd;
+        }
+        if let Some(host) = host {
+            let metrics = host.metrics();
+            gateway.host_running = metrics.running;
+            gateway.host_rss_bytes = metrics.rss_bytes;
+        }
+        RuntimeSnapshot {
+            gateway,
+            generation,
+        }
+    }
+
+    /// Stop and join the worker, guaranteeing plugin-host cleanup.
+    pub fn shutdown(&mut self) {
+        let _ = self.commands.send(RuntimeCommand::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for RuntimeController {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run_runtime_worker(
+    config_dir: PathBuf,
+    mut receiver: UnboundedReceiver<RuntimeCommand>,
+    shared: Arc<Mutex<RuntimeShared>>,
+) {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        if let Ok(mut guard) = shared.lock() {
+            guard.error = Some("failed to start Tokio runtime".to_string());
+            guard.generation += 1;
+        }
+        return;
+    };
+    runtime.block_on(async move {
+        let mut running: Option<GatewayRuntime> = None;
+        while let Some(command) = receiver.recv().await {
+            match command {
+                RuntimeCommand::Start { host, port, serves } => {
+                    if let Some(existing) = running.take()
+                        && let Err(error) = existing.shutdown().await
+                        && let Ok(mut guard) = shared.lock()
+                    {
+                        guard.error = Some(error.to_string());
+                    }
+                    match GatewayRuntime::start(&config_dir, &host, port, &serves).await {
+                        Ok(gateway) => {
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.state = Some(gateway.state());
+                                guard.host = Some(gateway.host_manager());
+                                guard.addr = Some(gateway.addr().to_string());
+                                guard.serves = Some(serves);
+                                guard.error = None;
+                                guard.generation += 1;
+                            }
+                            running = Some(gateway);
+                        }
+                        Err(error) => {
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.state = None;
+                                guard.host = None;
+                                guard.addr = None;
+                                guard.error = Some(error.to_string());
+                                guard.generation += 1;
+                            }
+                        }
+                    }
+                }
+                RuntimeCommand::Stop => {
+                    if let Some(gateway) = running.take() {
+                        let error = gateway
+                            .shutdown()
+                            .await
+                            .err()
+                            .map(|error| error.to_string());
+                        if let Ok(mut guard) = shared.lock() {
+                            guard.state = None;
+                            guard.host = None;
+                            guard.addr = None;
+                            guard.error = error;
+                            guard.generation += 1;
+                        }
+                    }
+                }
+                RuntimeCommand::Shutdown => {
+                    if let Some(gateway) = running.take() {
+                        let _ = gateway.shutdown().await;
+                    }
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.state = None;
+                        guard.host = None;
+                        guard.addr = None;
+                        guard.generation += 1;
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(gateway) = running.take() {
+            let _ = gateway.shutdown().await;
+        }
+    });
+}
+
+/// Test and acceptance helper: read and validate `gateway.json` without
+/// touching the running controller.
+pub fn announced_gateway(config_dir: &Path) -> Option<magpie_core::GatewayFile> {
+    magpie_core::load_gateway_file(&config_dir.join(GATEWAY_FILE)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn all_twelve_views_have_unique_upstream_ids() {
+        let ids: std::collections::BTreeSet<_> = View::ALL.iter().map(|view| view.id()).collect();
+        assert_eq!(View::ALL.len(), 12);
+        assert_eq!(ids.len(), 12);
+        assert_eq!(
+            ids.into_iter().collect::<Vec<_>>(),
+            [
+                "agents",
+                "artifacts",
+                "gateway",
+                "groups",
+                "library",
+                "masking",
+                "plugins",
+                "providers",
+                "routing",
+                "sessions",
+                "skydive",
+                "usage"
+            ]
+        );
+    }
+
+    #[test]
+    fn snapshot_reads_real_data_and_never_copies_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"theme":"dark","lang":"en","colorblind":true,"port":13425,"unknown":"keep","lanKey":"synthetic-lan-secret-9"}"#,
+        )
+        .expect("settings");
+        fs::write(
+            dir.path().join("providers.json"),
+            r#"{
+              "providers":[{"id":"p1","name":"Provider One","key":"synthetic-key-secret-7","models":["m1"],"chat":"http://127.0.0.1:9/v1"}],
+              "groups":[{"id":"g1","name":"Fast","members":["p1/m1"],"routing":"weighted"}]
+            }"#,
+        )
+        .expect("providers");
+        let snapshot = load_data_snapshot(dir.path(), &RuntimeSnapshot::default(), "zh_CN.UTF-8");
+        assert_eq!(snapshot.settings.theme, ThemePreference::Dark);
+        assert_eq!(snapshot.settings.effective_language, Language::En);
+        assert!(snapshot.settings.colorblind);
+        assert_eq!(snapshot.providers.len(), 1);
+        assert_eq!(snapshot.providers[0].models, ["m1"]);
+        assert_eq!(snapshot.groups[0].members, ["p1/m1"]);
+        let debug = format!("{snapshot:?}");
+        assert!(!debug.contains("synthetic-key-secret-7"));
+        assert!(!debug.contains("synthetic-lan-secret-9"));
+    }
+
+    #[test]
+    fn appearance_round_trip_preserves_unknown_fields_and_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"unknown":"preserve","githubToken":"synthetic-token-keep"}"#,
+        )
+        .expect("seed");
+        let view = persist_appearance(
+            dir.path(),
+            "zh_CN.UTF-8",
+            ThemePreference::Light,
+            "zh",
+            true,
+        )
+        .expect("save");
+        assert_eq!(view.theme, ThemePreference::Light);
+        assert_eq!(view.effective_language, Language::Zh);
+        assert!(view.colorblind);
+        let stored = load_settings(&path).expect("reload");
+        assert_eq!(stored.extra["unknown"], "preserve");
+        assert_eq!(
+            stored.git_hub_token.as_deref(),
+            Some("synthetic-token-keep")
+        );
+        assert_eq!(stored.theme.as_deref(), Some("light"));
+        assert_eq!(stored.lang.as_deref(), Some("zh"));
+        assert_eq!(stored.colorblind, Some(true));
+    }
+
+    #[test]
+    fn provider_and_group_edits_round_trip_without_touching_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("providers.json");
+        fs::write(
+            &path,
+            r#"{
+              "futureRoot": 1,
+              "providers": [{
+                "id": "p1",
+                "name": "Old",
+                "key": "synthetic-secret-keep",
+                "chat": "http://127.0.0.1:9/v1",
+                "models": ["old-model"],
+                "futureProvider": "keep"
+              }],
+              "groups": [{
+                "id": "g1",
+                "name": "Old group",
+                "members": ["p1/old-model"],
+                "routing": "priority",
+                "futureGroup": true
+              }]
+            }"#,
+        )
+        .expect("seed");
+        let snapshot = load_data_snapshot(dir.path(), &RuntimeSnapshot::default(), "en-US");
+        let row = &snapshot.providers[0];
+        let mut provider = ProviderDraft::editing(row);
+        assert_eq!(provider.key, "");
+        assert!(!format!("{provider:?}").contains("synthetic-secret-keep"));
+        provider.name = "Renamed".to_string();
+        provider.models = "new-a, new-b\nnew-a".to_string();
+        save_provider_draft(dir.path(), &provider).expect("edit provider");
+        set_provider_active(dir.path(), "p1", false).expect("disable provider");
+
+        let mut group = GroupDraft::editing(&snapshot.groups[0]);
+        group.routing = "weighted".to_string();
+        save_group_draft(dir.path(), &group).expect("edit group");
+        set_group_active(dir.path(), "g1", false).expect("disable group");
+
+        let mut added = ProviderDraft::new();
+        added.id = "p2".to_string();
+        added.name = "New provider".to_string();
+        added.base_url = "http://127.0.0.1:10/v1".to_string();
+        added.models = "m1, m2".to_string();
+        added.key = "synthetic-secret-new".to_string();
+        assert!(!format!("{added:?}").contains("synthetic-secret-new"));
+        save_provider_draft(dir.path(), &added).expect("add provider");
+
+        let stored = load_providers(&path).expect("reload");
+        assert_eq!(stored.extra["futureRoot"], 1);
+        let first = stored
+            .providers
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|provider| provider.id.as_deref() == Some("p1"))
+            .unwrap();
+        assert_eq!(first.name.as_deref(), Some("Renamed"));
+        assert_eq!(
+            first.key.as_deref(),
+            Some("synthetic-secret-keep"),
+            "an empty edit key must preserve the stored credential"
+        );
+        assert_eq!(first.chat.as_deref(), Some("http://127.0.0.1:9/v1"));
+        assert_eq!(first.models.as_deref().unwrap(), ["new-a", "new-b"]);
+        assert_eq!(first.off, Some(true));
+        assert_eq!(first.extra["futureProvider"], "keep");
+        let group = &stored.groups.as_ref().unwrap()[0];
+        assert_eq!(group.routing.as_deref(), Some("weighted"));
+        assert_eq!(group.disabled, Some(true));
+        assert_eq!(group.extra["futureGroup"], true);
+        let debug = format!("{stored:?}");
+        assert!(!debug.contains("synthetic-secret"));
+    }
+
+    #[test]
+    fn controller_starts_reports_and_stops_gateway() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut controller =
+            RuntimeController::new(dir.path().to_path_buf(), "127.0.0.1".to_string(), 0, "test");
+        controller.start();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = controller.snapshot();
+            if snapshot.gateway.running {
+                assert!(snapshot.gateway.addr.is_some());
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "gateway start timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        controller.stop();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while controller.is_running() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "gateway stop timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        controller.shutdown();
+    }
+}

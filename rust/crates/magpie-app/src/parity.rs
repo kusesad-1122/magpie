@@ -47,7 +47,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "PARTIAL(P1)",
             "caller-key 鉴权 / localKey / LAN 策略与 moka 缓存已测；命名 API key 签发未移植",
         ),
-        "agent" => entry("magpie-agent", "P4", "TODO(P4)", "Agent 运行时与接线核心"),
+        "agent" => entry(
+            "magpie-agent",
+            "P4",
+            "PARTIAL(P3)",
+            "P3: Agents 页面布局/筛选/状态骨架；Agent 运行时与真实接线属 P4",
+        ),
         "agentenv" => entry("magpie-agent", "P4", "TODO(P4)", "Agent 环境变量发现"),
         "agentplug" => entry(
             "magpie-agent",
@@ -73,7 +78,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "TODO(P1)",
             "桌面应用日志写入文件与 stderr",
         ),
-        "artifact" => entry("magpie-web", "P4", "TODO(P4)", "产物预览与文件服务"),
+        "artifact" => entry(
+            "magpie-web",
+            "P4",
+            "PARTIAL(P3)",
+            "P3: Artifacts 页面布局与 SQLite docs/totals 计数；预览与文件服务属 P4",
+        ),
         "autostart" => entry(
             "magpie-app",
             "P4",
@@ -170,8 +180,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "fonts" => entry(
             "magpie-gui",
             "P3",
-            "TODO(P3)",
-            "已安装字体列表（仅名称与 CSS traits）",
+            "PARTIAL(P3)",
+            "系统字体栈/字体名校验/零字体载荷；CoreText 已安装字体枚举待补",
         ),
         "fx" => entry("magpie-core", "P1", "TODO(P1)", "美元/人民币汇率"),
         "gateway" => entry(
@@ -198,8 +208,8 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "gui" => entry(
             "magpie-gui",
             "P3",
-            "P0",
-            "Phase 0: 533 资产设计 token 提取；iced tiny-skia 窗口 Phase 3",
+            "PARTIAL(P3)",
+            "iced daemon + tiny-skia、12 视图、Settings、托盘、SVG LRU 与关窗 Drop 已测；逐像素差异与头像描边细节待后续打磨",
         ),
         "gwbudget" => entry("magpie-gateway", "P1", "TODO(P1)", "网关额度插件挂载点"),
         "gwmw" => entry(
@@ -209,7 +219,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "插件网关 hook/router 挂载点已接入；其余挂载点待补",
         ),
         "gwtool" => entry("magpie-gateway", "P2", "TODO(P2)", "网关内置工具插件挂载点"),
-        "h264" => entry("magpie-gui", "P3", "TODO(P3)", "H.264 视频解码辅助"),
+        "h264" => entry(
+            "magpie-gui",
+            "P3",
+            "TODO(P3)",
+            "截图序列 Constrained Baseline H.264/MP4 编码器（非解码器），尚未移植",
+        ),
         "handoff" => entry(
             "magpie-gateway",
             "P1",
@@ -247,12 +262,17 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "library" => entry(
             "magpie-agent",
             "P4",
-            "TODO(P4)",
-            "Library 技能/MCP/插件目录管理",
+            "PARTIAL(P3)",
+            "P3: Library 页面布局/library.json 计数；技能、MCP 与安装同步属 P4",
         ),
         "libshare" => entry("magpie-agent", "P4", "TODO(P4)", "Library 共享条目"),
         "mailbox" => entry("magpie-agent", "P4", "TODO(P4)", "本机 Agent 间消息通道"),
-        "masking" => entry("magpie-agent", "P4", "TODO(P4)", "隐私脱敏规则引擎"),
+        "masking" => entry(
+            "magpie-agent",
+            "P4",
+            "PARTIAL(P3)",
+            "P3: Masking 页面布局/教程/空状态；脱敏规则引擎与命中记录属 P4",
+        ),
         "maskrec" => entry("magpie-agent", "P4", "TODO(P4)", "脱敏命中记录"),
         "mcpauth" => entry("magpie-agent", "P4", "TODO(P4)", "远程 MCP OAuth 登录"),
         "memdistill" => entry("magpie-agent", "P4", "TODO(P4)", "记忆蒸馏"),
@@ -290,7 +310,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "TODO(P1)",
             "CI OIDC token 换短期网关 key",
         ),
-        "omarchy" => entry("magpie-gui", "P3", "TODO(P3)", "Omarchy 主题集成"),
+        "omarchy" => entry(
+            "magpie-gui",
+            "P3",
+            "PARTIAL(P3)",
+            "检测、MAGPIE_OMARCHY 覆盖与 colors/shell 片段解析已测；Linux 面板集成待补",
+        ),
         "onep" => entry("magpie-app", "P4", "TODO(P4)", "helper 启动顺序协调"),
         "otlp" => entry("magpie-app", "P4", "TODO(P4)", "OpenTelemetry 上报"),
         "pii" => entry(
@@ -328,7 +353,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "TODO(P2)",
             "Qoder 内置账号迁移到插件",
         ),
-        "ramuse" => entry("magpie-app", "P3", "TODO(P3)", "进程内存占用测量"),
+        "ramuse" => entry(
+            "magpie-gui",
+            "P3",
+            "PARTIAL(P3)",
+            "ps/top/footprint 解析与实时 RSS 采样已测；Go 运行时按包 heap breakdown 无安全等价 API",
+        ),
         "redact" => entry("magpie-agent", "P4", "TODO(P4)", "请求/响应隐私脱敏"),
         "rosetta" => entry("magpie-core", "P1", "TODO(P1)", "Rosetta 运行判定"),
         "routes" => entry(
@@ -337,7 +367,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "PARTIAL(P1)",
             "模型→provider 前缀/通配匹配与故障转移已测；完整路由表部分实现",
         ),
-        "sessions" => entry("magpie-agent", "P4", "TODO(P4)", "Agent 会话读取与管理"),
+        "sessions" => entry(
+            "magpie-agent",
+            "P4",
+            "PARTIAL(P3)",
+            "P3: Sessions 页面布局/搜索筛选/授权空状态；会话索引与回收站属 P4",
+        ),
         "settings" => entry(
             "magpie-core",
             "P1",
@@ -365,7 +400,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "AWS Signature Version 4 签名",
         ),
         "skillscan" => entry("magpie-agent", "P4", "TODO(P4)", "技能扫描"),
-        "skydive" => entry("magpie-gui", "P3", "TODO(P3)", "Skydive 页面与录制/回放桥"),
+        "skydive" => entry(
+            "magpie-gui",
+            "P3",
+            "PARTIAL(P3)",
+            "P3: Skydive 页面、权限卡与选项骨架；独立引擎/WebRTC/权限自动化属 P4",
+        ),
         "source" => entry("magpie-core", "P1", "TODO(P1)", "下载源与镜像回退"),
         "sqlitedb" => entry(
             "magpie-storage",
@@ -395,7 +435,12 @@ pub fn mapping(top: &str) -> Option<Mapping> {
         "tuihelper" => entry("magpie-tui", "P4", "TODO(P4)", "TUI helper 子进程"),
         "tuitools" => entry("magpie-tui", "P4", "TODO(P4)", "TUI 工具面板"),
         "tune" => entry("magpie-core", "P4", "TODO(P4)", "基于使用记录的参数调优"),
-        "uilang" => entry("magpie-gui", "P3", "TODO(P3)", "UI 语言与文案"),
+        "uilang" => entry(
+            "magpie-gui",
+            "P3",
+            "DONE(P3)",
+            "Pick/环境变量/AppleLanguages 解析与 zh/en 文案已测；其余支持语言的桌面译文归 GUI 后续补齐",
+        ),
         "uncpath" => entry("magpie-core", "P1", "TODO(P1)", "Windows UNC 路径防护"),
         "uninstall" => entry("magpie-app", "P4", "TODO(P4)", "卸载流程"),
         "update" => entry("magpie-app", "P4", "TODO(P4)", "自更新与增量更新"),
@@ -405,7 +450,7 @@ pub fn mapping(top: &str) -> Option<Mapping> {
             "magpie-gateway",
             "P1",
             "PARTIAL(P1)",
-            "TokenUsage 解析、SSE usage 统计与 SQLite 账本已测；完整计费/统计聚合待补",
+            "TokenUsage 解析、SSE usage 统计与 SQLite 账本层已测；网关当前结算在内存 ledger，历史聚合/计费待补",
         ),
         "usageapi" => entry("magpie-web", "P4", "TODO(P4)", "Usage 页面 API"),
         "videoread" => entry("magpie-core", "P4", "TODO(P4)", "视频内容读取"),
@@ -530,8 +575,20 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let done_p2 = count_status("DONE(P2)");
     let partial_p2 = count_status("PARTIAL(P2)");
     let todo_p2 = count_status("TODO(P2)");
-    let later =
-        top_dirs.len() - p0_top - done_p1 - partial_p1 - todo_p1 - done_p2 - partial_p2 - todo_p2;
+    let done_p3 = count_status("DONE(P3)");
+    let partial_p3 = count_status("PARTIAL(P3)");
+    let todo_p3 = count_status("TODO(P3)");
+    let later = top_dirs.len()
+        - p0_top
+        - done_p1
+        - partial_p1
+        - todo_p1
+        - done_p2
+        - partial_p2
+        - todo_p2
+        - done_p3
+        - partial_p3
+        - todo_p3;
     let _ = writeln!(out, "| 状态 `P0`（Phase 0 基线已采集） | {p0_top} |");
     let _ = writeln!(
         out,
@@ -551,6 +608,15 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
         "| 状态 `PARTIAL(P2)`（Phase 2 部分实现，缺口见备注） | {partial_p2} |"
     );
     let _ = writeln!(out, "| 状态 `TODO(P2)`（Phase 2 待实现） | {todo_p2} |");
+    let _ = writeln!(
+        out,
+        "| 状态 `DONE(P3)`（Phase 3 已实现且有测试覆盖） | {done_p3} |"
+    );
+    let _ = writeln!(
+        out,
+        "| 状态 `PARTIAL(P3)`（Phase 3 已交付 UI/部分实现，缺口见备注） | {partial_p3} |"
+    );
+    let _ = writeln!(out, "| 状态 `TODO(P3)`（Phase 3 待实现） | {todo_p3} |");
     let _ = writeln!(out, "| 状态 `TODO(P3–P4)`（后续阶段待实现） | {later} |\n");
 
     let _ = writeln!(out, "### 状态图例\n");
@@ -569,6 +635,10 @@ pub fn render(repo: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let _ = writeln!(
         out,
         "- `DONE(P2)` / `PARTIAL(P2)`：Phase 2 插件宿主与中间件已实现/部分实现，见备注。"
+    );
+    let _ = writeln!(
+        out,
+        "- `DONE(P3)` / `PARTIAL(P3)` / `TODO(P3)`：Phase 3 原生桌面、托盘与 P3 包已实现/部分实现/待实现，见备注。"
     );
     let _ = writeln!(
         out,

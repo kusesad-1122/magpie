@@ -9,9 +9,18 @@ description = "Design tokens and iced (tiny-skia CPU) desktop UI for MagpieRS"
 
 [dependencies]
 iced = { workspace = true }
+image = { workspace = true }
+magpie-core = { path = "../magpie-core" }
+magpie-gateway = { path = "../magpie-gateway" }
+magpie-plugin-bun = { path = "../magpie-plugin-bun" }
+magpie-storage = { path = "../magpie-storage" }
 regex = { workspace = true }
+rust-embed = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
 thiserror = { workspace = true }
+tray-icon = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

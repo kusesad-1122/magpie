@@ -19,9 +19,7 @@ use magpie_core::{
     PROVIDERS_FILE, SETTINGS_FILE, load_caller_keys, load_gateway_file, load_library, load_logins,
     load_plugins, load_providers, load_settings, mask_secret, resolve_config_dir,
 };
-use magpie_gateway::{GatewayState, PluginGatewayHook, PluginGatewayRouter, serve_with_shutdown};
-use magpie_plugin_bun::{HostConfig, PluginEntry, PluginHostManager, list_installed};
-use magpie_storage::write_atomic;
+use magpie_gateway::GatewayRuntime;
 
 type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -64,56 +62,18 @@ pub fn cmd_serve(
     log_level: &str,
 ) -> AppResult<ExitCode> {
     let dir = resolve_cli_config_dir(config_dir)?;
-    let mut state = GatewayState::from_config_dir(&dir)?;
-    // Phase 2: replace the Noop hook/router with plugin-backed implementations.
-    let mut host_config = HostConfig::new(&dir);
-    if let Ok(packages) = list_installed(&dir) {
-        for package in packages {
-            if !package.is_plugin() {
-                continue;
-            }
-            let gateway = package.gateway_path();
-            if gateway.is_some() {
-                let mut entry = PluginEntry::new(package.name.clone(), package.path.clone());
-                entry.gateway = gateway;
-                host_config.plugins.push(entry);
-            }
-        }
-    }
-    let host_manager = std::sync::Arc::new(PluginHostManager::new(host_config));
-    state = state
-        .with_hook(std::sync::Arc::new(PluginGatewayHook::new(
-            host_manager.clone(),
-        )))
-        .with_router(std::sync::Arc::new(PluginGatewayRouter::new(host_manager)));
-    let state = std::sync::Arc::new(state);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let listener = tokio::net::TcpListener::bind((host, port)).await?;
-        let addr = listener.local_addr()?;
-        let started = rfc3339_now();
-        let announcement = serde_json::json!({
-            "addr": addr.to_string(),
-            "pid": std::process::id(),
-            "serves": "serve",
-            "version": env!("CARGO_PKG_VERSION"),
-            "started": started,
-            "host": host,
-        });
-        let announcement_path = dir.join(GATEWAY_FILE);
-        let _ = write_atomic(
-            &announcement_path,
-            (serde_json::to_string_pretty(&announcement)? + "\n").as_bytes(),
-        );
+        let gateway = GatewayRuntime::start(&dir, host, port, "serve").await?;
+        let addr = gateway.addr();
         println!("magpie-rs serve listening on http://{addr}");
         println!("config_dir: {}", dir.display());
         println!("log_level: {log_level}");
-        println!("providers: {}", state.provider_ids().len());
-        let shutdown = shutdown_signal();
-        serve_with_shutdown(state, listener, shutdown).await?;
-        let _ = fs::remove_file(&announcement_path);
+        println!("providers: {}", gateway.state().provider_ids().len());
+        shutdown_signal().await;
+        gateway.shutdown().await?;
         println!("magpie-rs serve stopped");
         Ok(ExitCode::SUCCESS)
     })
@@ -139,14 +99,6 @@ async fn shutdown_signal() {
         _ = ctrl_c => {},
         _ = terminate => {},
     }
-}
-
-fn rfc3339_now() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    format!("{secs}")
 }
 
 fn file_exists(dir: &Path, name: &str) -> bool {

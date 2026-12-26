@@ -1067,6 +1067,19 @@ pub fn load_providers(
     Ok(crate::config::read_json_file::<ProvidersConfig>(path)?.unwrap_or_default())
 }
 
+/// Atomically persist the complete providers document without dropping
+/// unknown document, provider or group fields. The file contains API keys,
+/// so it is written with owner-only (`0600`) permissions.
+pub fn save_providers(
+    path: &std::path::Path,
+    providers: &ProvidersConfig,
+) -> Result<(), crate::settings::StorageError> {
+    let mut bytes = serde_json::to_vec_pretty(providers)?;
+    bytes.push(b'\n');
+    magpie_storage::write_atomic_private(path, &bytes)?;
+    Ok(())
+}
+
 impl ProvidersConfig {
     /// Providers that are neither switched off nor hidden.
     pub fn active_providers(&self) -> impl Iterator<Item = &Provider> {
@@ -1074,5 +1087,38 @@ impl ProvidersConfig {
             .iter()
             .flatten()
             .filter(|provider| !provider.is_off() && !provider.hidden.unwrap_or(false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_providers_preserves_unknown_fields_and_private_permissions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("providers.json");
+        let mut updated = load_providers(&path).expect("missing document");
+        updated
+            .extra
+            .insert("futureRoot".to_string(), serde_json::json!(7));
+        updated.providers = Some(vec![Provider {
+            id: Some("p1".to_string()),
+            key: Some("synthetic-secret".to_string()),
+            ..Provider::default()
+        }]);
+        let mut provider_extra = BTreeMap::new();
+        provider_extra.insert("futureProvider".to_string(), serde_json::json!(true));
+        updated.providers.as_mut().unwrap()[0].extra = provider_extra;
+        save_providers(&path, &updated).expect("save");
+        let reloaded = load_providers(&path).expect("reload");
+        assert_eq!(reloaded.extra["futureRoot"], 7);
+        assert_eq!(reloaded.providers.unwrap()[0].extra["futureProvider"], true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 }

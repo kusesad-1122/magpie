@@ -58,8 +58,38 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
+      - name: Verify pure-CPU desktop stack and safety lints
+        run: |
+          set -euo pipefail
+          if cargo tree --manifest-path rust/Cargo.toml --locked -e features -p magpie-gui \
+            | grep -iq wgpu; then
+            echo "error: wgpu leaked into magpie-gui features" >&2
+            exit 1
+          fi
+          grep -Fq 'unsafe_code = "forbid"' rust/Cargo.toml
+          if grep -R -n -E '\bunsafe[[:space:]]*(\{|fn\b|impl\b|trait\b|extern\b)|allow[[:space:]]*\([[:space:]]*unsafe_code' \
+            --include='*.rs' rust/crates; then
+            echo "error: unsafe Rust is forbidden in project crates" >&2
+            exit 1
+          fi
+
       - name: Tests
         run: cargo test --manifest-path rust/Cargo.toml --workspace --locked
+
+      - name: Verify Go baseline is untouched
+        run: |
+          set -euo pipefail
+          base="$(sed -nE 's/^\| `BASE_UPSTREAM_SHA` \| `([0-9a-f]{40})` \|$/\1/p' rust/UPSTREAM_BASELINE.md)"
+          test -n "$base"
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          changed="$(git diff --name-only "$base"...HEAD -- '*.go')"
+          if [ -n "$changed" ]; then
+            echo "error: Go baseline was modified:" >&2
+            echo "$changed" >&2
+            exit 1
+          fi
 
       - name: Docs are up to date
         run: |
@@ -79,6 +109,9 @@ jobs:
         run: |
           cargo build --manifest-path rust/Cargo.toml --locked --release \
             --target x86_64-apple-darwin -p magpie-app
+          size="$(stat -f%z rust/target/x86_64-apple-darwin/release/magpie-rs)"
+          echo "release binary bytes: $size"
+          test "$size" -le 31457280
 
       - name: Package MagpieRS.app (ad-hoc signed)
         run: |
@@ -95,6 +128,7 @@ jobs:
           cat rust/dist/SHA256SUMS
           file rust/dist/MagpieRS.app/Contents/MacOS/magpie-rs
           codesign --verify --deep --strict rust/dist/MagpieRS.app
+          (cd rust/dist && shasum -a 256 -c SHA256SUMS)
           ./rust/dist/MagpieRS.app/Contents/MacOS/magpie-rs version
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' rust/dist/MagpieRS.app/Contents/Info.plist
           /usr/libexec/PlistBuddy -c 'Print :LSUIElement' rust/dist/MagpieRS.app/Contents/Info.plist

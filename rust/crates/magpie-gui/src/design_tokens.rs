@@ -103,6 +103,269 @@ pub struct DesignTokens {
     pub assets: AssetSummary,
 }
 
+/// Saved appearance preference. `System` resolves only at render time so a
+/// live macOS appearance change does not rewrite the user's configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThemePreference {
+    /// Force the light palette.
+    Light,
+    /// Force the dark palette.
+    Dark,
+    /// Follow the operating system.
+    #[default]
+    System,
+}
+
+impl ThemePreference {
+    /// Parse the values accepted by `settings.json` (`theme`).
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("light") => Self::Light,
+            Some("dark") => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    /// Serialize to the string stored in `settings.json`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+
+    /// Resolve `System` against the current OS appearance.
+    pub const fn resolve(self, system_is_dark: bool) -> ThemeMode {
+        match self {
+            Self::Light => ThemeMode::Light,
+            Self::Dark => ThemeMode::Dark,
+            Self::System if system_is_dark => ThemeMode::Dark,
+            Self::System => ThemeMode::Light,
+        }
+    }
+}
+
+/// Concrete palette selected for painting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeMode {
+    /// Light appearance.
+    Light,
+    /// Dark appearance.
+    Dark,
+}
+
+/// Complete semantic colour palette used by the iced widgets.
+///
+/// Values are the exact custom properties from `internal/gui/assets/app.css`
+/// and `context.css`. Literal values are retained (including CSS alpha
+/// strings) so round-trip and source-parity tests compare the same facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticPalette {
+    /// Page background (`--bg`).
+    pub bg: &'static str,
+    /// Card background (`--card`).
+    pub card: &'static str,
+    /// Recessed card background (`--card-2`).
+    pub card_2: &'static str,
+    /// Accent colour (`--accent`).
+    pub accent: &'static str,
+    /// Soft accent fill (`--accent-soft`).
+    pub accent_soft: &'static str,
+    /// Foreground on accent (`--accent-fg`).
+    pub accent_fg: &'static str,
+    /// Primary border (`--line`).
+    pub line: &'static str,
+    /// Secondary border (`--line-2`).
+    pub line_2: &'static str,
+    /// Primary text (`--fg`).
+    pub fg: &'static str,
+    /// Secondary text (`--fg-2`).
+    pub fg_2: &'static str,
+    /// Muted text (`--muted`).
+    pub muted: &'static str,
+    /// Quiet caption text (`--faint`).
+    pub faint: &'static str,
+    /// Success text (`--green`).
+    pub green: &'static str,
+    /// Success tint (`--green-soft`).
+    pub green_soft: &'static str,
+    /// Warning text (`--amber`).
+    pub amber: &'static str,
+    /// Warning tint (`--amber-soft`).
+    pub amber_soft: &'static str,
+    /// Error text (`--red`).
+    pub red: &'static str,
+    /// Error tint (`--red-soft`).
+    pub red_soft: &'static str,
+    /// Drift text (`--drift`).
+    pub drift: &'static str,
+    /// Drift tint (`--drift-soft`).
+    pub drift_soft: &'static str,
+    /// Neutral pill fill (`--pill`).
+    pub pill: &'static str,
+    /// Neutral pill hover (`--pill-hover`).
+    pub pill_hover: &'static str,
+    /// Selected row fill (`--sel`).
+    pub sel: &'static str,
+    /// Floating popover background (`--pop-bg`).
+    pub pop_bg: &'static str,
+    /// Chart series colours after applying the Colorblind preference.
+    pub series: [&'static str; 7],
+}
+
+impl SemanticPalette {
+    /// Strengthen foreground and border contrast without changing the base
+    /// Light/Dark hue family. The default palette remains byte-for-byte the
+    /// upstream token set.
+    pub fn with_increased_contrast(mut self, enabled: bool) -> Self {
+        if !enabled {
+            return self;
+        }
+        if self.bg == "#1a1a1e" {
+            self.fg = "#ffffff";
+            self.fg_2 = "#e6e6ed";
+            self.muted = "#c9c9d3";
+            self.faint = "#bdbdc9";
+            self.line = "#666672";
+            self.line_2 = "#52525e";
+        } else {
+            self.fg = "#000000";
+            self.fg_2 = "#292930";
+            self.muted = "#44444d";
+            self.faint = "#50505a";
+            self.line = "#b9b9c5";
+            self.line_2 = "#d2d2dc";
+        }
+        self
+    }
+
+    /// Exact light palette from the default `:root` block.
+    pub const fn light() -> Self {
+        Self {
+            bg: "#f4f4f6",
+            card: "#ffffff",
+            card_2: "#f9f9fb",
+            accent: "#4f46e5",
+            accent_soft: "#eeedfd",
+            accent_fg: "#ffffff",
+            line: "#e3e3e8",
+            line_2: "#ececf0",
+            fg: "#1c1c21",
+            fg_2: "#4b4b53",
+            muted: "#68686f",
+            faint: "#6e6e76",
+            green: "#189a58",
+            green_soft: "#e4f6ec",
+            amber: "#b45309",
+            amber_soft: "#fbf0df",
+            red: "#c13232",
+            red_soft: "#fbe9e9",
+            drift: "#ce2c31",
+            drift_soft: "#feebec",
+            pill: "#f1f1f4",
+            pill_hover: "#e9e9ee",
+            sel: "#ecebfb",
+            pop_bg: "rgba(255, 255, 255, .94)",
+            series: [
+                "#2563eb", "#d97706", "#059669", "#db2777", "#0891b2", "#7c3aed", "#64748b",
+            ],
+        }
+    }
+
+    /// Exact dark palette from the `[data-theme="dark"]` block.
+    pub const fn dark() -> Self {
+        Self {
+            bg: "#1a1a1e",
+            card: "#232327",
+            card_2: "#1f1f23",
+            accent: "#a5b4fc",
+            accent_soft: "#2b2c47",
+            accent_fg: "#14142a",
+            line: "#333339",
+            line_2: "#2c2c32",
+            fg: "#ededf1",
+            fg_2: "#b9b9c1",
+            muted: "#9c9ca6",
+            faint: "#90909a",
+            green: "#6fd99b",
+            green_soft: "#1e3a2b",
+            amber: "#f2b544",
+            amber_soft: "#3f3220",
+            red: "#f28b82",
+            red_soft: "#45272a",
+            drift: "#ff9592",
+            drift_soft: "#3b1219",
+            pill: "#2d2d33",
+            pill_hover: "#36363d",
+            sel: "#33345a",
+            pop_bg: "rgba(38, 38, 43, .96)",
+            series: [
+                "#60a5fa", "#fbbf24", "#34d399", "#f472b6", "#22d3ee", "#a78bfa", "#94a3b8",
+            ],
+        }
+    }
+
+    /// Resolve appearance and Colorblind preferences into one complete palette.
+    pub const fn resolve(
+        preference: ThemePreference,
+        colorblind: bool,
+        system_is_dark: bool,
+    ) -> Self {
+        let mode = preference.resolve(system_is_dark);
+        let mut palette = match mode {
+            ThemeMode::Light => Self::light(),
+            ThemeMode::Dark => Self::dark(),
+        };
+        if colorblind {
+            palette.series = match mode {
+                ThemeMode::Light => [
+                    "#0072b2", "#e69f00", "#009e73", "#d55e00", "#cc79a7", "#56b4e9", "#64748b",
+                ],
+                ThemeMode::Dark => [
+                    "#56b4e9", "#fbbf24", "#2dd4bf", "#fb7185", "#e879f9", "#f0e442", "#94a3b8",
+                ],
+            };
+        }
+        palette
+    }
+}
+
+/// Radii used by cards, controls, pills and dialogs.
+pub const RADII: [f32; 7] = [5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 999.0];
+/// Layout spacing scale from the upstream stylesheets.
+pub const SPACING: [f32; 7] = [4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0];
+/// Typography scale from the upstream stylesheets.
+pub const FONT_SIZES: [f32; 9] = [10.5, 11.0, 11.5, 12.0, 12.5, 13.0, 14.0, 15.0, 22.0];
+/// System UI stack; no font bytes are bundled.
+pub const SYSTEM_FONT_STACK: &str =
+    "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", sans-serif";
+/// System monospace stack; no font bytes are bundled.
+pub const MONO_FONT_STACK: &str = "\"SF Mono\", Menlo, monospace";
+/// Three elevation levels mirrored by the upstream `--shadow` and card-edge rules.
+pub const SHADOW_LEVELS: [&str; 3] = [
+    "0 1px 2px rgba(20, 22, 30, .06)",
+    "0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line)",
+    "0 16px 44px rgba(20, 22, 30, .16), 0 2px 8px rgba(20, 22, 30, .06), 0 0 0 .5px rgba(20, 22, 30, .1)",
+];
+
+/// Convert an opaque `#rrggbb` design token into an iced colour.
+pub fn iced_color(hex: &str) -> Result<iced::Color, String> {
+    let value = hex
+        .strip_prefix('#')
+        .ok_or_else(|| format!("expected #rrggbb colour, got {hex:?}"))?;
+    if value.len() != 6 {
+        return Err(format!("expected #rrggbb colour, got {hex:?}"));
+    }
+    let red = u8::from_str_radix(&value[0..2], 16)
+        .map_err(|_| format!("invalid red channel in {hex:?}"))?;
+    let green = u8::from_str_radix(&value[2..4], 16)
+        .map_err(|_| format!("invalid green channel in {hex:?}"))?;
+    let blue = u8::from_str_radix(&value[4..6], 16)
+        .map_err(|_| format!("invalid blue channel in {hex:?}"))?;
+    Ok(iced::Color::from_rgb8(red, green, blue))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThemeKind {
     Light,
@@ -764,6 +1027,99 @@ mod tests {
             fs::create_dir_all(parent).expect("create parent");
         }
         fs::write(path, content).expect("write fixture");
+    }
+
+    #[test]
+    fn semantic_palettes_match_upstream_hex_values() {
+        let light = SemanticPalette::resolve(ThemePreference::System, false, false);
+        assert_eq!(light.bg, "#f4f4f6");
+        assert_eq!(light.card, "#ffffff");
+        assert_eq!(light.card_2, "#f9f9fb");
+        assert_eq!(light.accent, "#4f46e5");
+        assert_eq!(light.accent_soft, "#eeedfd");
+        assert_eq!(light.line, "#e3e3e8");
+        assert_eq!(light.fg, "#1c1c21");
+        assert_eq!(light.muted, "#68686f");
+        assert_eq!(light.green, "#189a58");
+        assert_eq!(light.amber, "#b45309");
+        assert_eq!(light.red, "#c13232");
+        assert_eq!(light.pill, "#f1f1f4");
+        assert_eq!(light.sel, "#ecebfb");
+        assert_eq!(
+            light.series,
+            [
+                "#2563eb", "#d97706", "#059669", "#db2777", "#0891b2", "#7c3aed", "#64748b"
+            ]
+        );
+
+        let dark = SemanticPalette::resolve(ThemePreference::System, false, true);
+        assert_eq!(dark.bg, "#1a1a1e");
+        assert_eq!(dark.card, "#232327");
+        assert_eq!(dark.card_2, "#1f1f23");
+        assert_eq!(dark.accent, "#a5b4fc");
+        assert_eq!(dark.accent_soft, "#2b2c47");
+        assert_eq!(dark.line, "#333339");
+        assert_eq!(dark.fg, "#ededf1");
+        assert_eq!(dark.muted, "#9c9ca6");
+        assert_eq!(dark.green, "#6fd99b");
+        assert_eq!(dark.amber, "#f2b544");
+        assert_eq!(dark.red, "#f28b82");
+        assert_eq!(dark.pill, "#2d2d33");
+        assert_eq!(dark.sel, "#33345a");
+    }
+
+    #[test]
+    fn colorblind_palettes_and_preferences_are_exact() {
+        let cb_light = SemanticPalette::resolve(ThemePreference::Light, true, true);
+        assert_eq!(cb_light.bg, "#f4f4f6");
+        assert_eq!(
+            cb_light.series,
+            [
+                "#0072b2", "#e69f00", "#009e73", "#d55e00", "#cc79a7", "#56b4e9", "#64748b"
+            ]
+        );
+        let cb_dark = SemanticPalette::resolve(ThemePreference::Dark, true, false);
+        assert_eq!(cb_dark.bg, "#1a1a1e");
+        assert_eq!(
+            cb_dark.series,
+            [
+                "#56b4e9", "#fbbf24", "#2dd4bf", "#fb7185", "#e879f9", "#f0e442", "#94a3b8"
+            ]
+        );
+        assert_eq!(
+            ThemePreference::parse(Some("light")),
+            ThemePreference::Light
+        );
+        assert_eq!(ThemePreference::parse(Some("dark")), ThemePreference::Dark);
+        assert_eq!(
+            ThemePreference::parse(Some("unknown")),
+            ThemePreference::System
+        );
+        assert_eq!(ThemePreference::System.resolve(true), ThemeMode::Dark);
+        assert_eq!(RADII, [5., 6., 7., 8., 10., 12., 999.]);
+        assert_eq!(SPACING, [4., 6., 8., 10., 12., 14., 16.]);
+        assert_eq!(FONT_SIZES[0], 10.5);
+        assert_eq!(FONT_SIZES[8], 22.0);
+        assert!(SYSTEM_FONT_STACK.contains("SF Pro Text"));
+        assert!(SYSTEM_FONT_STACK.contains("PingFang SC"));
+        assert!(MONO_FONT_STACK.contains("SF Mono"));
+        let color = iced_color("#4f46e5").expect("token");
+        assert!((color.r - 79.0 / 255.0).abs() < f32::EPSILON);
+        assert!((color.g - 70.0 / 255.0).abs() < f32::EPSILON);
+        assert!((color.b - 229.0 / 255.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn increased_contrast_strengthens_text_without_changing_defaults() {
+        let light = SemanticPalette::light();
+        assert_eq!(light.with_increased_contrast(false), light);
+        let high_light = light.with_increased_contrast(true);
+        assert_eq!(high_light.bg, light.bg);
+        assert_eq!(high_light.fg, "#000000");
+        assert_ne!(high_light.line, light.line);
+        let high_dark = SemanticPalette::dark().with_increased_contrast(true);
+        assert_eq!(high_dark.bg, SemanticPalette::dark().bg);
+        assert_eq!(high_dark.fg, "#ffffff");
     }
 
     #[test]

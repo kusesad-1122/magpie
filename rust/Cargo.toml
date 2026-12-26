@@ -18,7 +18,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/kusesad-1122/magpie"
 
@@ -46,16 +46,17 @@ tracing = "0.1"
 uuid = { version = "1.30", features = ["v4"] }
 # Desktop GUI: iced with the pure-CPU tiny-skia renderer only.
 # wgpu/Metal/Vulkan backends stay out of the default feature set on purpose.
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "image", "svg", "advanced", "tokio"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "image-without-codecs", "svg", "advanced", "tokio"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 rquickjs = "0.15"
+rust-embed = "8.14"
+tray-icon = { version = "0.29", default-features = false }
 [workspace.metadata.locked_stack]
 # Promoted into [workspace.dependencies] as each phase consumes them.
-rust-embed = "8.14"
 rquickjs = "0.15"
 ratatui = "0.30 (features = [crossterm])"
 crossterm = "0.29"
-tray-icon = "0.29"
 anyhow = "1.0"
 dirs = "7.0"
 
@@ -63,11 +64,11 @@ dirs = "7.0"
 unsafe_code = "forbid"
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 strip = true
-panic = "unwind"
+panic = "abort"
 
 [profile.dev]
 opt-level = 0

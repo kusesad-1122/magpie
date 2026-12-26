@@ -28,6 +28,6 @@ pub use go_inventory::{GoPackage, list_go_packages};
 pub use library::{LibraryConfig, load_library};
 pub use logins::{SavedLogin, load_logins};
 pub use plugins::{PluginEntry, PluginsConfig, load_plugins};
-pub use providers::{Provider, ProvidersConfig, RoutingGroup, load_providers};
+pub use providers::{Provider, ProvidersConfig, RoutingGroup, load_providers, save_providers};
 pub use secret_scan::{SecretFinding, SecretRule, default_rules, scan_secrets};
 pub use settings::{SETTINGS_FIELD_TAGS, Settings, StorageError, save_settings};

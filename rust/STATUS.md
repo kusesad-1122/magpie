@@ -1,6 +1,6 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 2（双引擎插件宿主 Bun + rquickjs、网关 hook/router 接入、插件 CLI 与 22 插件隔离验收）**
+> 最后更新：2026-12-26 · 当前阶段：**Phase 3（iced/tiny-skia 原生桌面、菜单栏托盘、Window Drop 生命周期与 P3 包）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
 ## Phase 0 交付清单
@@ -68,30 +68,59 @@
 
 已知限制：`rquickjs` 仅同步中间件（`Promise` 自动回落）；`PluginGatewayHook` 暂未发出 `close`/`signIn` 操作；daemon/timer/watcher 保护基于元数据标志与令牌孤儿清理；`internal/plugin` 等 59 文件包仍未完全 1:1 迁移（`PARTIAL(P2)`/`TODO(P2)`）。详见 `rust/PHASE2_PLUGIN_REPORT.md` 第 8 节。
 
-## 本地验证记录（2026-12-26）
+## Phase 3 交付清单（2026-12-26）
+
+- [x] `magpie-gui`：`iced 0.14`（`tiny-skia`）+ `tray-icon 0.29`，禁用 `wgpu`/Metal/Vulkan/WebKit/Tauri/Electron；`workspace.unsafe_code = "forbid"` 保持。
+- [x] Design tokens：Light/Dark 精确语义色、Okabe–Ito Colorblind 色板、Increased Contrast 语义增强、7 组圆角 / 7 档间距 / 9 档字号；零打包字体，只使用 SF Pro Text / PingFang SC / SF Mono / Menlo 系统栈；216 个 SVG 通过 `rust-embed` 按需加载，32 项 LRU。
+- [x] 原生桌面：`iced::daemon` GUI 窗口与零窗口托盘；12 个主视图按上游顺序导航，Settings 9 个 tab；搜索/筛选、Providers 新增/编辑/启停、Groups 新增/编辑/启停、Gateway 启停/重启/LAN/端口冲突字段错误、Plugins 移除、真实 ledger 与 SQLite 计数、About 实时内存。
+- [x] 生命周期：窗口关闭先 `Option<DesktopUiState>::take()` + `icons.clear()` 再 `window::close`，整个草稿/搜索/缓存随 UI Drop；退出及 SIGINT/SIGTERM 优雅关闭网关、插件宿主、删除自有 `gateway.json` 并释放端口。
+- [x] 托盘：真实系统点击已验证打开主窗口 / 启停网关 / 循环主题 / 实时 RSS / Quit；`tray=window` 时物理左键直接打开主窗口，`tray=panel` 时左键打开菜单。
+- [x] P3 包：`uilang` 完成 `Pick`/环境变量/AppleLanguages；`fonts` 字体校验与系统栈；`ramuse` 安全 `ps`/`top`/`footprint` 解析；`omarchy` 简单 TOML 解析与 Linux 检测；`skydive` 页面/权限骨架；`h264` 如实保留 `TODO(P3)` 并纠正为截图序列编码器而非“解码辅助”。
+- [x] 诚实状态：Phase 4 后端页面为 `PARTIAL(P3)`；`gui/fonts/omarchy/ramuse/skydive` 为 `PARTIAL(P3)`，`uilang` 为 `DONE(P3)`，`h264` 为 `TODO(P3)`；P3 统计 `1 DONE / 10 PARTIAL / 1 TODO`。
+- [x] 文档与报告：`rust/PHASE3_GUI_REPORT.md`、本文件、`rust/PARITY_MATRIX.md`、仓外截图与 `handoff_phase3.md`。
+
+### Phase 3 实测摘要
+
+| 检查 | 结果 |
+|---|---|
+| `cargo test --workspace --locked` | 27 suites，**179 passed / 0 failed** |
+| clippy / fmt / secret-scan | 0 warning / fmt 通过 / 0 findings |
+| 活跃 `wgpu` / 自有 `unsafe` / `.go` 改动 | 0 / 0 / 0 |
+| release 二进制 | 11,210,360 bytes（**10.69 MiB** ≤ 30 MiB） |
+| 托盘空闲 | `top MEM 11M` / footprint 11 MB；`ps RSS 39,404 KiB`（38.5 MiB，见报告中的口径说明与未达项） |
+| GUI 5 轮全部视图+Settings | peak `top MEM 34M` ≤ 80、footprint 33 MB、`ps RSS 85.20 MiB`、WebKit 子进程 0 |
+| 10 轮真实/自动开关窗后 10 秒 | `top MEM 26M` / footprint 26 MB ≤ 35；窗口数 0；无持续线性增长 |
+| VRAM `debug.nvrmfb_vram_mapped_bytes` | 同进程 before/open/closed 与 10 轮前后均 `delta = 0` |
+| 真实托盘交互 | 五菜单项点击全部生效；`tray=window` 物理左键打开窗口 1 个；Quit/SIGTERM 后公告删除、端口释放 |
+| 截图 | 仓外 10 张 PNG，均 `1180×760`（Light/Dark 各 providers/gateway/plugins/usage/settings），5 轮巡检日志 `complete` |
+
+**未达/口径说明**：托盘 `ps RSS` 38.5 MiB 超过字面 25 MiB 门槛；该值包含 AppKit/NVMTL 等系统共享库 clean resident pages（`top MEM` 与 `footprint` 均 11 MB，进程 private dirty 约 11 MB）。未使用 `unsafe` 或外力强制清理共享页来伪造 RSS。新增记录见 `rust/PHASE3_GUI_REPORT.md`。
+
+## Phase 3 本地验证记录（2026-12-26）
 
 | 命令 | 退出码 | 结果 |
 |---|---:|---|
 | `cargo fmt --all --check` | 0 | 通过 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 error / 0 warning |
-| `cargo test --workspace` | 0 | 34 passed, 0 failed（12 个 crate） |
+| `cargo test --workspace --locked` | 0 | **179 passed, 0 failed**（27 suites） |
 | `magpie-rs inventory --root internal` | 0 | 168 packages（143 顶层 + 25 嵌套） |
-| `magpie-rs parity-matrix --repo . --out rust/PARITY_MATRIX.md` | 0 | 143/143 已映射，0 未映射 |
+| `magpie-rs parity-matrix --repo . --out rust/PARITY_MATRIX.md` | 0 | 143/143 已映射，0 未映射；P3 `1 DONE / 10 PARTIAL / 1 TODO` |
 | `magpie-rs design-tokens --assets internal/gui/assets` | 0 | 533 资产 / 78 Light / 46 Dark / 216 SVG |
 | `magpie-rs secret-scan --root . --path rust --path .github/workflows/rust-macos-x86_64.yml --path .gitignore` | 0 | 0 findings |
-| `magpie-rs verify-repo --repo . --expect-branch feat/rust-rewrite --expect-head 6617cf56ad1f792d8387c8c60411f2072c29e3ae` | 0 | 分支 / HEAD / remotes 一致 |
-| `cargo build --release --locked --target x86_64-apple-darwin -p magpie-app` | 0 | release 二进制 `2.2 MiB`（远低于 30 MiB 门槛） |
-| `rust/packaging/macos/package_app.sh`（release 本地试跑） | 0 | `MagpieRS-x86_64.tar.gz` 914 KiB、`MagpieRS-x86_64.dmg` 1.3 MiB、codesign verify 通过 |
+| `cargo tree -e features -p magpie-gui \| grep -i wgpu` | 1（无匹配） | 0 活跃 wgpu |
+| 自有 `unsafe` / 基线以来 `*.go` 改动 | — | 0 / 0 |
+| `cargo build --release --locked --target x86_64-apple-darwin -p magpie-app` | 0 | **11,210,360 bytes = 10.69 MiB** |
+| `rust/packaging/macos/package_app.sh`（最终 release 本地试跑） | 0 | tar 5.4 MiB、dmg 5.9 MiB；`SHA256SUMS` 校验与 `codesign --verify --deep --strict` 通过 |
 
 ## Rust Crate 状态
 
 | Crate | 目标阶段 | 当前状态 | Phase 0 交付 |
 |---|---|---|---|
-| `magpie-core` | P0 / P1 | Phase 1 配置兼容已交付（PARTIAL） | 346-tag `Settings` + `extra` 无损往返、providers/plugins/library/logins/caller-keys/gateway schema、`MAGPIE_CONFIG_DIR`、`verify_repo_state`/`scan_secrets`/`list_go_packages` |
+| `magpie-core` | P0 / P1 / P3 | Phase 1 配置兼容 + P3 原子写 | 346-tag `Settings` + `extra` 无损往返、providers/plugins/library/logins/caller-keys/gateway schema、`save_providers` 0600 原子写、`MAGPIE_CONFIG_DIR`、`verify_repo_state`/`scan_secrets`/`list_go_packages` |
 | `magpie-storage` | P0 / P1 | Phase 1 已交付 | `filelock`、`rusqlite` WAL 账本与迁移、artifact `docs`/`totals` 对齐 Go、`write_atomic_private`（0600）、`write_safe_gitignore` |
-| `magpie-gui` | P0 / P3 | 设计 token + iced 依赖已接入 | `extract_design_tokens`、`render_markdown`、iced 0.14（`tiny-skia`，无 `wgpu`） |
-| `magpie-app` | P0 / P1 / P2 | Phase 2 CLI 已交付 | Phase 0/1 子命令 + `plugins list/install/remove/status`；`serve` 接入插件 hook/router；9 个单测 |
-| `magpie-gateway` | P1 / P2 | Phase 2 已接入插件 hook/router（PARTIAL） | 多协议/SSE/账号池/熔断/账本/moka 缓存/热重载；45 单测 + 12 集成；`PluginGatewayHook`/`PluginGatewayRouter`/`JsMiddlewareHook` 接入；Go 11/11 差分一致 |
+| `magpie-gui` | P0 / P3 | Phase 3 桌面/托盘已交付（`gui` 为 `PARTIAL(P3)`） | `iced` daemon + `tiny-skia`、12 视图、9 Settings tab、托盘、SVG LRU、Window Drop、自动截图与开关窗验收钩子、系统字体/uilang/ramuse/omarchy 模块 |
+| `magpie-app` | P0 / P1 / P2 / P3 | Phase 3 CLI/入口已交付 | Phase 0–2 子命令 + `gui`/`tray` + 无子命令默认托盘；隔离目录与 3425/低端口拒绝 |
+| `magpie-gateway` | P1 / P2 / P3 | Phase 2 插件 hook/router + Phase 3 共享生命周期（PARTIAL） | 多协议/SSE/账号池/熔断/账本/moka 缓存/热重载；`GatewayRuntime` 统一 serve/gui/tray 启停、公告原子写、插件宿主 shutdown；Go 11/11 差分一致 |
 | `magpie-plugin-protocol` | P2 | Phase 2 已交付（PARTIAL(P2)） | JSON-Lines 帧编解码、长度上限、`CreditWindow`、`abort`/`credit`、14 事件 + 未知透传、`SlotKey`、`RenewalLock`、`RpcEvent`；11 单测 |
 | `magpie-plugin-bun` | P2 | Phase 2 已交付（PARTIAL(P2)） | Bun 探测、脚本物化、`tokio::process` 宿主、RPC 多路复用、credit 背压、abort、事件、空闲回收/GC/RSS 热换、`bun add/remove/update`、`plugin-providers.json`、令牌孤儿清理；11 单测 + 8 集成 + 22 插件真实冒烟 |
 | `magpie-plugin-js` | P2 | Phase 2 已交付（PARTIAL(P2)） | `rquickjs 0.15` 单文件 `onRequest`/`onResponse`/`onEvent`、`Intl`/async 回落判定、`FallbackCache` 持久化、`JsEngine`；6 单测 |
@@ -102,7 +131,7 @@
 
 ## 已锁定架构决策
 
-- **GUI**：iced 0.14，`default-features = false`，仅启用 `tiny-skia` / `image` / `svg` / `advanced` / `tokio`；不启用 `wgpu`/Metal/Vulkan。
+- **GUI**：iced 0.14，`default-features = false`，仅启用 `tiny-skia` / `image-without-codecs` / `svg` / `advanced` / `tokio`，PNG 由本地 `image` 的 `png` feature 提供；不启用 `wgpu`/Metal/Vulkan/WebKit。
 - **插件双引擎**：`magpie-plugin-js`（rquickjs）优先，遇到 `Intl`/ES/内建 API 不支持时自动回落 `magpie-plugin-bun` 并缓存标记；Bun 宿主脚本内嵌 BASE 版本，`credit` 背压与 `abort` 协议 1:1 复刻。
 - **插件内存策略**：持有 daemon / 活跃定时器 / watcher / 长连接 / `in_flight > 0` 的插件严禁强杀；仅无常驻任务的轻量请求型插件空闲 300s 优雅退出；RSS > 256 MiB 且 `in_flight == 0` 时先落盘快照再平滑热换。
 - **隔离红线**：开发与验收使用 `MAGPIE_CONFIG_DIR` 隔离副本 + 端口 `13425` + Bundle ID `com.kusesad.magpie-rs`；不修改 `/Applications/magpie.app`、真实 `~/.config/magpie/`，不占用 `3425` 端口。
@@ -127,6 +156,7 @@
 | Phase 0 首次绿灯 | `809f5e74ce4dc6c1f4f6d34558d9958fc92566e4` | ✅ success（全部 14 步通过） | https://github.com/kusesad-1122/magpie/actions/runs/51824500011 | `MagpieRS-x86_64`（2,275,773 bytes zip）：`MagpieRS-x86_64.tar.gz` `1730c640c00a1e673518523a72e8f3c8bf4c92a4806d9a0375a9caa09e7c3d69`；`MagpieRS-x86_64.dmg` `dcf91c40b0b6727c2fdb17c4baccdd4cc82a79203c9ace036d2705b2ceef285f` |
 | Phase 1 绿灯 | `ee8f098e3fdaae956816f7a93274dfaba9b57c1e` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51833137687 | `MagpieRS-x86_64`：`MagpieRS-x86_64.tar.gz` `da612a88ff053bd042724f3690a854daf54fcdc8330a14eb45415a414870067e`；`MagpieRS-x86_64.dmg` `44a7c8df876f88f2b3d9fd39fb4c1ecbb7fbba01470a14afbdd533331f992661` |
 | Phase 1 收尾绿灯 | `47d864b03ca2820783487765c5c9bb70418a1dfb` | ✅ success | https://github.com/kusesad-1122/magpie/actions/runs/51839038251 | `MagpieRS-x86_64`：`MagpieRS-x86_64.tar.gz` `491ec8cf3d0da78be87a2f3dbdbb104c95c1b0c6774b99f3d18abc43ffaedf8b`；`MagpieRS-x86_64.dmg` `9be5a5c7a9b58ea5787c3fdf32fe3ecfd0edd2461caa85661b37bd4534deb490` |
+| Phase 2 绿灯 | `82f2b733c6b8b7e4a46b07326d29dfbff2c63524` | ✅ success（14 步通过） | https://github.com/kusesad-1122/magpie/actions/runs/51845512767 | `MagpieRS-x86_64` artifact 7,982,672 bytes；GitHub digest `sha256:30bf3775df46b6ef4cbeef802513491a578a3a626f1fae609a7ce9e61b3e4870` |
 
 > 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
 
@@ -134,8 +164,8 @@
 
 > Phase 1 Artifact 校验（本地下载后）：`shasum -a 256 -c SHA256SUMS` 两项 OK、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、`magpie-rs version` 输出 `magpie-rs 0.1.0` / `renderer: iced/tiny-skia` / `phase: 1`；`MagpieRS-x86_64.tar.gz` 3.3 MiB、`MagpieRS-x86_64.dmg` 3.8 MiB。
 
-## 下一步（等待主脑确认后进入 Phase 3）
+## 下一步（等待主脑确认后进入 Phase 4）
 
-1. `magpie-gui`：iced 0.14 + `tiny-skia` 纯 CPU 渲染主窗口、托盘、主题与 105 个设计变量，零 WebKit / 零 wgpu。
-2. 补齐 Phase 2 遗留：`internal/plugin` 剩余目录/认证流程、`gwtool` 网关内置工具、`qoder` 账号迁移、`gatewayRequest` `close`/`signIn` 操作与完整中间件管线。
-3. 维持 Phase 5 内存门槛：关窗 ≤ 25 MiB RSS / ≤ 35 MiB MEM、开窗 ≤ 80 MiB MEM、零 WebKit、主二进制 ≤ 30 MiB。
+1. 补齐 Phase 4 后端：Agents、Sessions、Library 同步/MCP/Skills、Masking、Artifacts 预览/共享、Skydive engine/WebRTC。
+2. 消化 Phase 3 `PARTIAL`：provider/group 全字段编辑、Text size 原生缩放、其余四语文案、CoreText 字体枚举、Omarchy Linux 面板、完整 ramuse 分组；实现 `h264` 截图序列编码器。
+3. 处理托盘 `ps RSS` 38.5 MiB 字面门槛（当前 top MEM/footprint 11 MB）；在不用 unsafe 强清共享页的前提下给出平台可接受口径或结构性方案。

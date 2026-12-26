@@ -1,0 +1,4835 @@
+//! Pure-CPU iced desktop shell, menu-bar daemon and close lifecycle.
+
+use std::fmt;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use iced::widget::{button, column, container, row, scrollable, space, svg, text, text_input};
+use iced::window::{self, screenshot::Screenshot};
+use iced::{
+    Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size,
+    Subscription, Task, Theme, Vector,
+};
+use magpie_core::load_settings;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+use crate::design_tokens::{SemanticPalette, ThemePreference, iced_color};
+use crate::desktop_backend::{
+    DataSnapshot, GroupDraft, GroupRow, PluginRow, ProviderDraft, ProviderRow, RuntimeController,
+    SettingsView, View, load_data_snapshot, persist_appearance, persist_gateway_settings,
+    persist_settings, remove_plugin_package, save_group_draft, save_provider_draft,
+    set_group_active, set_provider_active,
+};
+use crate::icons::IconCache;
+use crate::ramuse::{MemorySample, sample_current_process};
+use crate::uilang::{Language, TextKey, env_locale, parse_apple_languages, text as tr};
+
+const WINDOW_WIDTH: f32 = 1180.0;
+const WINDOW_HEIGHT: f32 = 760.0;
+const SIDEBAR_WIDTH: f32 = 212.0;
+const TOPBAR_HEIGHT: f32 = 46.0;
+const FINAL_CLOSE_DWELL: Duration = Duration::from_secs(10);
+
+/// Launch mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopMode {
+    /// Open the main window on launch.
+    Gui,
+    /// Start as a menu-bar-only `LSUIElement` daemon.
+    Tray,
+}
+
+/// Isolated desktop launch configuration.
+#[derive(Debug, Clone)]
+pub struct DesktopConfig {
+    /// Explicit config directory. Callers must resolve it from
+    /// `--config-dir` or `MAGPIE_CONFIG_DIR`; the GUI never falls back to
+    /// the real `~/.config/magpie`.
+    pub config_dir: PathBuf,
+    /// Gateway host.
+    pub host: String,
+    /// Gateway port.
+    pub port: u16,
+    /// Window or tray start.
+    pub mode: DesktopMode,
+    /// Start the gateway immediately.
+    pub auto_start_gateway: bool,
+    /// Optional deterministic tour directory for native acceptance runs.
+    pub tour_dir: Option<PathBuf>,
+    /// Exit gracefully after the screenshot tour completes.
+    pub tour_exit: bool,
+    /// Deterministic open/close cycles used by the memory acceptance harness.
+    pub close_rounds: usize,
+    /// Delay used between open and close (and between close and reopen).
+    pub cycle_delay: Duration,
+    /// Marker log for the open/close acceptance harness.
+    pub cycle_log: Option<PathBuf>,
+    /// Exit after the final ten-second close dwell.
+    pub cycle_exit: bool,
+}
+
+impl DesktopConfig {
+    /// Construct a desktop configuration for an already-isolated directory.
+    pub fn new(
+        config_dir: impl Into<PathBuf>,
+        host: impl Into<String>,
+        port: u16,
+        mode: DesktopMode,
+    ) -> Self {
+        let tour_dir = std::env::var_os("MAGPIE_PHASE3_SHOT_DIR").map(PathBuf::from);
+        let close_rounds = std::env::var("MAGPIE_PHASE3_CLOSE_ROUNDS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let cycle_delay_ms = std::env::var("MAGPIE_PHASE3_CYCLE_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(900);
+        let cycle_log = std::env::var_os("MAGPIE_PHASE3_CYCLE_LOG").map(PathBuf::from);
+        let tour_exit = std::env::var("MAGPIE_PHASE3_TOUR_EXIT").as_deref() == Ok("1");
+        let cycle_exit = std::env::var("MAGPIE_PHASE3_CYCLE_EXIT").as_deref() == Ok("1");
+        Self {
+            config_dir: config_dir.into(),
+            host: host.into(),
+            port,
+            mode,
+            auto_start_gateway: true,
+            tour_dir,
+            tour_exit,
+            close_rounds,
+            cycle_delay: Duration::from_millis(cycle_delay_ms),
+            cycle_log,
+            cycle_exit,
+        }
+    }
+}
+
+/// Secret editor value whose debug representation never prints the secret.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretText(String);
+
+impl SecretText {
+    /// Borrow the underlying input value for rendering or saving.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("<redacted>")
+    }
+}
+
+/// Error-free marker shared by a UI state and its tests.
+#[derive(Debug, Clone, Default)]
+pub struct DropSignal(Arc<AtomicBool>);
+
+impl DropSignal {
+    /// Whether the owning UI state has been dropped.
+    pub fn is_dropped(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn arm(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
+    fn trigger(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Evidence recorded when a window is closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloseReport {
+    /// Whether a UI state existed before the close request.
+    pub had_ui: bool,
+    /// Decoded icon cache entries before close.
+    pub icons_before: usize,
+    /// Decoded icon cache entries after explicit clear/drop.
+    pub icons_after: usize,
+    /// Whether the UI-state Drop ran.
+    pub ui_dropped: bool,
+    /// Whether a window id existed.
+    pub had_window: bool,
+}
+
+/// Settings tabs in upstream order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SettingsTab {
+    /// General.
+    #[default]
+    General,
+    /// Allowances.
+    Allowances,
+    /// Network and sharing.
+    Network,
+    /// Models.
+    Models,
+    /// Privacy and security.
+    Privacy,
+    /// Observability.
+    Observability,
+    /// Sync and backup.
+    Sync,
+    /// Plugins.
+    Plugins,
+    /// About.
+    About,
+}
+
+impl SettingsTab {
+    /// Every tab.
+    pub const ALL: [SettingsTab; 9] = [
+        SettingsTab::General,
+        SettingsTab::Allowances,
+        SettingsTab::Network,
+        SettingsTab::Models,
+        SettingsTab::Privacy,
+        SettingsTab::Observability,
+        SettingsTab::Sync,
+        SettingsTab::Plugins,
+        SettingsTab::About,
+    ];
+
+    const fn key(self) -> TextKey {
+        match self {
+            Self::General => TextKey::General,
+            Self::Allowances => TextKey::Allowances,
+            Self::Network => TextKey::NetworkSharing,
+            Self::Models => TextKey::Models,
+            Self::Privacy => TextKey::PrivacySecurity,
+            Self::Observability => TextKey::Observability,
+            Self::Sync => TextKey::SyncBackup,
+            Self::Plugins => TextKey::Plugins,
+            Self::About => TextKey::About,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum EditorState {
+    Provider(ProviderDraft),
+    Group(GroupDraft),
+}
+
+/// All state owned by an open window. `DesktopApp::ui` takes this to `None`
+/// on close so every draft, search buffer and SVG handle drops together.
+pub struct DesktopUiState {
+    /// Isolated config directory used for explicit saves.
+    pub config_dir: PathBuf,
+    /// System locale snapshot used for language resolution.
+    pub system_locale: String,
+    /// Current primary view.
+    pub view: View,
+    /// Whether Settings is open.
+    pub settings_open: bool,
+    /// Active Settings tab.
+    pub settings_tab: SettingsTab,
+    /// Search/filter draft.
+    pub search: String,
+    /// Port editor draft.
+    pub port_draft: String,
+    /// Field-level error shown below the gateway port input.
+    port_error: Option<String>,
+    /// Active inline add/edit editor, if any.
+    editor: Option<EditorState>,
+    /// Validation or persistence error beside the active editor.
+    editor_error: Option<String>,
+    /// Redacted data snapshot.
+    pub snapshot: DataSnapshot,
+    /// Lazy, bounded SVG handle cache.
+    pub icons: IconCache,
+    /// Last status/toast text.
+    pub status: Option<String>,
+    drop_signal: DropSignal,
+}
+
+impl DesktopUiState {
+    /// Construct a window state from a redacted snapshot.
+    pub fn new(
+        config_dir: PathBuf,
+        system_locale: String,
+        snapshot: DataSnapshot,
+        drop_signal: DropSignal,
+    ) -> Self {
+        drop_signal.arm();
+        let port_draft = snapshot.settings.port.to_string();
+        let mut ui = Self {
+            config_dir,
+            system_locale,
+            view: View::Providers,
+            settings_open: false,
+            settings_tab: SettingsTab::General,
+            search: String::new(),
+            port_draft,
+            port_error: None,
+            editor: None,
+            editor_error: None,
+            snapshot,
+            icons: IconCache::default(),
+            status: None,
+            drop_signal,
+        };
+        ui.preload_view_icons();
+        ui
+    }
+
+    /// Activate one of the 12 views.
+    pub fn activate(&mut self, view: View) {
+        self.view = view;
+        self.settings_open = false;
+        self.search.clear();
+        self.editor = None;
+        self.editor_error = None;
+        self.preload_view_icons();
+    }
+
+    /// Open Settings and its chosen tab.
+    pub fn open_settings(&mut self, tab: SettingsTab) {
+        self.settings_open = true;
+        self.settings_tab = tab;
+        self.search.clear();
+        self.editor = None;
+        self.editor_error = None;
+        self.icons.get("magpie.svg");
+    }
+
+    fn preload_view_icons(&mut self) {
+        self.icons.get("magpie.svg");
+        if self.view == View::Providers {
+            let names: Vec<String> = self
+                .snapshot
+                .providers
+                .iter()
+                .filter_map(|provider| provider.icon.as_deref())
+                .map(normalize_icon_name)
+                .take(16)
+                .collect();
+            self.icons.get_many(names.iter().map(String::as_str));
+        }
+    }
+
+    /// Providers matching the current search, ignoring credentials.
+    pub fn filtered_providers(&self) -> Vec<&ProviderRow> {
+        self.snapshot
+            .providers
+            .iter()
+            .filter(|provider| self.provider_matches(provider, &self.search))
+            .collect()
+    }
+
+    fn provider_matches(&self, provider: &ProviderRow, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        provider.id.to_lowercase().contains(&query)
+            || provider.name.to_lowercase().contains(&query)
+            || provider
+                .models
+                .iter()
+                .any(|model| model.to_lowercase().contains(&query))
+            || provider
+                .protocols
+                .iter()
+                .any(|protocol| protocol.to_lowercase().contains(&query))
+    }
+
+    /// Groups matching the current search.
+    pub fn filtered_groups(&self) -> Vec<&GroupRow> {
+        let query = self.search.trim().to_lowercase();
+        self.snapshot
+            .groups
+            .iter()
+            .filter(|group| {
+                query.is_empty()
+                    || group.id.to_lowercase().contains(&query)
+                    || group.name.to_lowercase().contains(&query)
+                    || group
+                        .routing
+                        .as_deref()
+                        .is_some_and(|routing| routing.to_lowercase().contains(&query))
+                    || group
+                        .members
+                        .iter()
+                        .any(|member| member.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
+    /// Plugins matching the current search.
+    pub fn filtered_plugins(&self) -> Vec<&PluginRow> {
+        let query = self.search.trim().to_lowercase();
+        self.snapshot
+            .plugins
+            .iter()
+            .filter(|plugin| query.is_empty() || plugin.name.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    /// Save theme, language and Colorblind fields while preserving all other
+    /// `settings.json` fields.
+    pub fn save_appearance(
+        &mut self,
+        theme: ThemePreference,
+        language: &str,
+        colorblind: bool,
+    ) -> Result<(), String> {
+        match persist_appearance(
+            &self.config_dir,
+            &self.system_locale,
+            theme,
+            language,
+            colorblind,
+        ) {
+            Ok(settings) => {
+                self.snapshot.settings = settings;
+                self.status = Some(tr(self.lang(), TextKey::Saved).to_string());
+                Ok(())
+            }
+            Err(error) => {
+                self.status = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Save reduce-motion while retaining other settings.
+    pub fn save_reduce_motion(&mut self, enabled: bool) -> Result<(), String> {
+        let result = persist_settings(&self.config_dir, &self.system_locale, |settings| {
+            settings.reduce_motion = Some(enabled);
+        });
+        match result {
+            Ok(settings) => {
+                self.snapshot.settings = settings;
+                Ok(())
+            }
+            Err(error) => {
+                self.status = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Validate and save the port draft.
+    pub fn save_port_draft(&mut self) -> Result<u16, String> {
+        let parsed = self
+            .port_draft
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port >= 1024)
+            .ok_or_else(|| "gateway port must be between 1024 and 65535".to_string());
+        let port = match parsed {
+            Ok(port) => port,
+            Err(error) => {
+                self.port_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let lan = self.snapshot.settings.lan;
+        match persist_gateway_settings(&self.config_dir, &self.system_locale, port, lan) {
+            Ok(settings) => {
+                self.snapshot.settings = settings;
+                self.port_error = None;
+                self.status = Some(tr(self.lang(), TextKey::Saved).to_string());
+                Ok(port)
+            }
+            Err(error) => {
+                self.port_error = Some(error.clone());
+                self.status = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Save the LAN sharing switch.
+    pub fn save_lan(&mut self, lan: bool) -> Result<(), String> {
+        let port = self.snapshot.settings.port;
+        match persist_gateway_settings(&self.config_dir, &self.system_locale, port, lan) {
+            Ok(settings) => {
+                self.snapshot.settings = settings;
+                Ok(())
+            }
+            Err(error) => {
+                self.status = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Effective language.
+    pub fn lang(&self) -> Language {
+        self.snapshot.settings.effective_language
+    }
+
+    fn set_port_error(&mut self, error: String) {
+        self.port_error = Some(error.clone());
+        self.status = Some(error);
+    }
+
+    fn open_provider_editor(&mut self, row: Option<&ProviderRow>) {
+        self.editor = Some(EditorState::Provider(
+            row.map(ProviderDraft::editing).unwrap_or_default(),
+        ));
+        self.editor_error = None;
+    }
+
+    fn open_group_editor(&mut self, row: Option<&GroupRow>) {
+        self.editor = Some(EditorState::Group(
+            row.map(GroupDraft::editing).unwrap_or_default(),
+        ));
+        self.editor_error = None;
+    }
+
+    fn close_editor(&mut self) {
+        self.editor = None;
+        self.editor_error = None;
+    }
+}
+
+impl Drop for DesktopUiState {
+    fn drop(&mut self) {
+        self.icons.clear();
+        self.drop_signal.trigger();
+    }
+}
+
+/// Root iced daemon state. Only lightweight gateway/tray values live here.
+pub struct DesktopApp {
+    config: DesktopConfig,
+    runtime: RuntimeController,
+    appearance: SettingsView,
+    system_locale: String,
+    system_is_dark: bool,
+    ui: Option<DesktopUiState>,
+    window: Option<window::Id>,
+    tray: Option<TrayState>,
+    last_close: CloseReport,
+    last_drop_signal: DropSignal,
+    pending_runtime: Option<PendingRuntime>,
+    tray_status: Option<String>,
+    tour: Option<TourState>,
+    cycle: Option<WindowCycleState>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingRuntime {
+    target_running: bool,
+    started: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CyclePhase {
+    AwaitingOpen,
+    OpenHold,
+    Closing,
+    ClosedWait,
+    FinalDwell,
+    Complete,
+}
+
+struct WindowCycleState {
+    rounds: usize,
+    completed: usize,
+    delay: Duration,
+    phase: CyclePhase,
+    deadline: Option<Instant>,
+    started: Instant,
+    log_path: PathBuf,
+    exit_when_done: bool,
+}
+
+impl WindowCycleState {
+    fn new(rounds: usize, delay: Duration, log_path: PathBuf, exit_when_done: bool) -> Self {
+        let state = Self {
+            rounds,
+            completed: 0,
+            delay,
+            phase: CyclePhase::AwaitingOpen,
+            deadline: None,
+            started: Instant::now(),
+            log_path,
+            exit_when_done,
+        };
+        state.log("cycle_start");
+        state
+    }
+
+    fn log(&self, event: &str) {
+        let elapsed = self.started.elapsed().as_millis();
+        let rss = sample_current_process()
+            .map(|sample| sample.rss_bytes / 1024)
+            .unwrap_or(0);
+        if let Some(parent) = self.log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)
+        {
+            let _ = writeln!(
+                file,
+                "{elapsed}ms rss_kib={rss} round={} {event}",
+                self.completed
+            );
+            let _ = file.flush();
+        }
+    }
+}
+
+struct TrayState {
+    _icon: TrayIcon,
+    gateway_item: MenuItem,
+    theme_item: MenuItem,
+    rss_item: MenuItem,
+    open_item: MenuItem,
+    quit_item: MenuItem,
+}
+
+impl TrayState {
+    fn refresh_labels(&self, appearance: &SettingsView, running: bool, rss: Option<&MemorySample>) {
+        let lang = appearance.effective_language;
+        self.open_item.set_text(tr(lang, TextKey::OpenMainWindow));
+        self.gateway_item.set_text(if running {
+            tr(lang, TextKey::StopGateway)
+        } else {
+            tr(lang, TextKey::StartGateway)
+        });
+        let theme = match appearance.theme {
+            ThemePreference::Light => tr(lang, TextKey::Light),
+            ThemePreference::Dark => tr(lang, TextKey::Dark),
+            ThemePreference::System => tr(lang, TextKey::System),
+        };
+        self.theme_item
+            .set_text(format!("{} · {theme}", tr(lang, TextKey::ToggleTheme)));
+        self.rss_item.set_text(match rss {
+            Some(sample) => format!("RSS · {:.1} MiB", sample.rss_mib()),
+            None => tr(lang, TextKey::ViewRss).to_string(),
+        });
+        self.quit_item.set_text(tr(lang, TextKey::Quit));
+    }
+}
+
+/// Messages driving the daemon.
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// Build the tray after the winit event loop has started.
+    InitTray,
+    /// Resolve system appearance once.
+    SystemTheme(iced::theme::Mode),
+    /// Refresh runtime/config data.
+    Refresh,
+    /// Poll a pending start/stop transition.
+    PollRuntime,
+    /// Navigate to a primary view.
+    Navigate(View),
+    /// Open Settings on a tab.
+    OpenSettings(SettingsTab),
+    /// Change search or filter draft.
+    SearchChanged(String),
+    /// Change port draft.
+    PortChanged(String),
+    /// Commit port draft.
+    SavePort,
+    /// Change UI text scale percentage.
+    TextSizeChosen(i64),
+    /// Change tray click behavior.
+    TrayBehaviorChosen(String),
+    /// Change increased contrast.
+    ContrastToggled(bool),
+    /// Toggle decorative loading bird.
+    BirdToggled(bool),
+    /// Change Dock visibility behavior.
+    DockChosen(String),
+    /// Toggle LAN sharing.
+    LanToggled(bool),
+    /// Choose theme.
+    ThemeChosen(ThemePreference),
+    /// Choose language.
+    LanguageChosen(String),
+    /// Toggle Colorblind mode.
+    ColorblindToggled(bool),
+    /// Toggle Reduce motion.
+    ReduceMotionToggled(bool),
+    /// Open the main window.
+    OpenWindow,
+    /// Window creation finished.
+    WindowReady(window::Id),
+    /// User requested close of a window.
+    CloseRequested(window::Id),
+    /// Window was destroyed.
+    Closed(window::Id),
+    /// Gateway toggle from tray/menu.
+    ToggleGateway,
+    /// Explicit gateway start.
+    StartGateway,
+    /// Explicit gateway stop.
+    StopGateway,
+    /// Restart a running (or currently stopped) gateway.
+    RestartGateway,
+    /// Open an inline editor for the given provider.
+    EditProvider(String),
+    /// Open a blank provider editor.
+    AddProvider,
+    /// Toggle one configured provider.
+    ToggleProvider(String),
+    /// Provider id draft changed.
+    ProviderIdChanged(String),
+    /// Provider name draft changed.
+    ProviderNameChanged(String),
+    /// Provider base URL changed.
+    ProviderBaseUrlChanged(String),
+    /// Provider models changed.
+    ProviderModelsChanged(String),
+    /// Provider key changed.
+    ProviderKeyChanged(SecretText),
+    /// Commit the inline provider editor.
+    SaveProviderDraft,
+    /// Open a blank routing-group editor.
+    AddGroup,
+    /// Open an inline editor for the given routing group.
+    EditGroup(String),
+    /// Toggle one configured routing group.
+    ToggleGroup(String),
+    /// Group id draft changed.
+    GroupIdChanged(String),
+    /// Group name draft changed.
+    GroupNameChanged(String),
+    /// Group members changed.
+    GroupMembersChanged(String),
+    /// Group routing strategy changed.
+    GroupRoutingChanged(String),
+    /// Commit the inline group editor.
+    SaveGroupDraft,
+    /// Close the active inline editor.
+    CloseEditor,
+    /// Remove an installed plugin package.
+    PluginRemove(String),
+    /// Result of an asynchronous plugin mutation.
+    PluginMutationFinished(Result<(), String>),
+    /// Sample RSS now.
+    SampleRss,
+    /// Tray menu event id.
+    TrayMenu(String),
+    /// Primary click on the menu-bar icon while it opens the main window.
+    TrayIconClicked,
+    /// Screenshot result from the native renderer.
+    ShotReady(Screenshot),
+    /// Deterministic tour tick.
+    TourTick,
+    /// Deterministic window open/close acceptance tick.
+    CycleTick,
+    /// Quit after graceful gateway shutdown.
+    Quit,
+}
+
+struct TourStep {
+    action: Message,
+    capture: Option<String>,
+}
+
+struct TourState {
+    dir: PathBuf,
+    steps: std::collections::VecDeque<TourStep>,
+    pending_capture: Option<String>,
+    in_flight: Option<String>,
+    complete: bool,
+    log: Vec<String>,
+}
+
+impl TourState {
+    fn new(dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        let mut steps = std::collections::VecDeque::new();
+        let representative = |view: View| match view {
+            View::Providers => Some("providers"),
+            View::Gateway => Some("gateway"),
+            View::Plugins => Some("plugins"),
+            View::Usage => Some("usage"),
+            _ => None,
+        };
+
+        steps.push_back(TourStep {
+            action: Message::ThemeChosen(ThemePreference::Light),
+            capture: None,
+        });
+        for view in View::ALL {
+            steps.push_back(TourStep {
+                action: Message::Navigate(view),
+                capture: representative(view).map(|name| format!("light_{name}.png")),
+            });
+        }
+        steps.push_back(TourStep {
+            action: Message::OpenSettings(SettingsTab::General),
+            capture: Some("light_settings.png".to_string()),
+        });
+
+        let rounds = [
+            (ThemePreference::Dark, Some("dark")),
+            (ThemePreference::Dark, None),
+            (ThemePreference::System, None),
+            (ThemePreference::Light, None),
+        ];
+        for (theme, capture_prefix) in rounds {
+            steps.push_back(TourStep {
+                action: Message::ThemeChosen(theme),
+                capture: None,
+            });
+            for view in View::ALL {
+                steps.push_back(TourStep {
+                    action: Message::Navigate(view),
+                    capture: capture_prefix.and_then(|prefix| {
+                        representative(view).map(|name| format!("{prefix}_{name}.png"))
+                    }),
+                });
+            }
+            for tab in SettingsTab::ALL {
+                steps.push_back(TourStep {
+                    action: Message::OpenSettings(tab),
+                    capture: (capture_prefix.is_some() && tab == SettingsTab::General)
+                        .then(|| format!("{}_settings.png", capture_prefix.unwrap_or("dark"))),
+                });
+            }
+        }
+        Self {
+            dir,
+            steps,
+            pending_capture: None,
+            in_flight: None,
+            complete: false,
+            log: Vec::new(),
+        }
+    }
+
+    fn write_log(&self) {
+        let _ = std::fs::write(self.dir.join("tour.log"), self.log.join("\n") + "\n");
+    }
+}
+
+impl DesktopApp {
+    /// Construct daemon state.
+    pub fn new(config: DesktopConfig) -> Self {
+        let system_locale = system_locale();
+        let settings_doc =
+            load_settings(&config.config_dir.join(magpie_core::SETTINGS_FILE)).unwrap_or_default();
+        let mut appearance = SettingsView::from_settings(&settings_doc, &system_locale);
+        let runtime_port = if config.port == magpie_core::DEFAULT_GATEWAY_PORT {
+            magpie_core::ISOLATED_TEST_PORT
+        } else {
+            config.port
+        };
+        appearance.port = runtime_port;
+        let runtime_host = bind_host(&config.host, appearance.lan);
+        let runtime = RuntimeController::new(
+            config.config_dir.clone(),
+            runtime_host,
+            runtime_port,
+            match config.mode {
+                DesktopMode::Gui => "gui",
+                DesktopMode::Tray => "tray",
+            },
+        );
+        runtime.set_port(runtime_port);
+        if config.auto_start_gateway {
+            runtime.start();
+        }
+        let tour = config
+            .tour_dir
+            .as_ref()
+            .map(|dir| TourState::new(dir.clone()));
+        let cycle = if config.close_rounds > 0 && config.mode == DesktopMode::Gui {
+            let log_path = config.cycle_log.clone().unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join(format!("magpie-phase3-cycles-{}.log", std::process::id()))
+            });
+            Some(WindowCycleState::new(
+                config.close_rounds,
+                config.cycle_delay,
+                log_path,
+                config.cycle_exit,
+            ))
+        } else {
+            None
+        };
+        Self {
+            config,
+            runtime,
+            appearance,
+            system_locale,
+            system_is_dark: false,
+            ui: None,
+            window: None,
+            tray: None,
+            last_close: CloseReport::default(),
+            last_drop_signal: DropSignal::default(),
+            pending_runtime: None,
+            tray_status: None,
+            tour,
+            cycle,
+        }
+    }
+
+    /// Start window/tray initialization tasks. Called by the daemon boot.
+    pub fn boot(&mut self) -> Task<Message> {
+        let mut tasks = vec![iced::system::theme().map(Message::SystemTheme)];
+        if self.config.mode == DesktopMode::Gui {
+            tasks.push(self.open_window_task());
+        }
+        if let Some(milliseconds) = std::env::var("MAGPIE_PHASE3_AUTO_EXIT_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            tasks.push(Task::perform(
+                async move {
+                    tokio::time::sleep(Duration::from_millis(milliseconds)).await;
+                },
+                |()| Message::Quit,
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Access the currently open UI state for tests and trajectory probes.
+    pub fn ui_state(&self) -> Option<&DesktopUiState> {
+        self.ui.as_ref()
+    }
+
+    /// Access the most recent window-close evidence.
+    pub fn last_close(&self) -> &CloseReport {
+        &self.last_close
+    }
+
+    fn effective_palette(&self) -> (SemanticPalette, Language) {
+        let settings = self
+            .ui
+            .as_ref()
+            .map(|ui| &ui.snapshot.settings)
+            .unwrap_or(&self.appearance);
+        (
+            SemanticPalette::resolve(settings.theme, settings.colorblind, self.system_is_dark)
+                .with_increased_contrast(settings.contrast == "more"),
+            settings.effective_language,
+        )
+    }
+
+    fn open_window_task(&mut self) -> Task<Message> {
+        if self.window.is_some() || self.ui.is_some() {
+            if let Some(id) = self.window {
+                return window::gain_focus(id);
+            }
+            return Task::none();
+        }
+        let runtime = self.runtime.snapshot();
+        let mut snapshot =
+            load_data_snapshot(&self.config.config_dir, &runtime, &self.system_locale);
+        snapshot.settings = self.appearance.clone();
+        snapshot.gateway = runtime.gateway;
+        let signal = DropSignal::default();
+        let ui = DesktopUiState::new(
+            self.config.config_dir.clone(),
+            self.system_locale.clone(),
+            snapshot,
+            signal.clone(),
+        );
+        self.last_drop_signal = signal;
+        self.ui = Some(ui);
+        let mut settings = window::Settings {
+            size: Size::new(WINDOW_WIDTH, WINDOW_HEIGHT),
+            min_size: Some(Size::new(920.0, 620.0)),
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        };
+        #[cfg(target_os = "macos")]
+        {
+            settings.platform_specific.title_hidden = true;
+            settings.platform_specific.titlebar_transparent = true;
+            settings.platform_specific.fullsize_content_view = true;
+        }
+        let (id, task) = window::open(settings);
+        self.window = Some(id);
+        task.map(move |_| Message::WindowReady(id))
+    }
+
+    fn close_ui(&mut self) -> CloseReport {
+        let had_ui = self.ui.is_some();
+        let had_window = self.window.is_some();
+        let report = if let Some(mut ui) = self.ui.take() {
+            let icons_before = ui.icons.len();
+            ui.icons.clear();
+            let icons_after = ui.icons.len();
+            drop(ui);
+            CloseReport {
+                had_ui,
+                icons_before,
+                icons_after,
+                ui_dropped: self.last_drop_signal.is_dropped(),
+                had_window,
+            }
+        } else {
+            CloseReport {
+                had_ui,
+                icons_before: 0,
+                icons_after: 0,
+                ui_dropped: self.last_drop_signal.is_dropped(),
+                had_window,
+            }
+        };
+        self.last_close = report.clone();
+        report
+    }
+
+    fn init_tray(&mut self) {
+        if self.tray.is_some() {
+            return;
+        }
+        let lang = self.appearance.effective_language;
+        let menu = Menu::new();
+        let open_item = MenuItem::with_id("open", tr(lang, TextKey::OpenMainWindow), true, None);
+        let gateway_item = MenuItem::with_id(
+            "toggle-gateway",
+            tr(lang, TextKey::StartGateway),
+            true,
+            None,
+        );
+        let theme_item = MenuItem::with_id(
+            "toggle-theme",
+            format!(
+                "{} · {}",
+                tr(lang, TextKey::ToggleTheme),
+                tr(lang, TextKey::System)
+            ),
+            true,
+            None,
+        );
+        let rss_item = MenuItem::with_id("rss", tr(lang, TextKey::ViewRss), true, None);
+        let quit_item = MenuItem::with_id("quit", tr(lang, TextKey::Quit), true, None);
+        if let Err(error) = menu.append_items(&[
+            &open_item,
+            &gateway_item,
+            &theme_item,
+            &rss_item,
+            &quit_item,
+        ]) {
+            self.tray_status = Some(error.to_string());
+            return;
+        }
+        match TrayIconBuilder::new()
+            .with_tooltip("MagpieRS")
+            .with_icon_templated(tray_icon())
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(self.appearance.tray != "window")
+            .build()
+        {
+            Ok(icon) => {
+                let tray = TrayState {
+                    _icon: icon,
+                    gateway_item,
+                    theme_item,
+                    rss_item,
+                    open_item,
+                    quit_item,
+                };
+                tray.refresh_labels(
+                    &self.appearance,
+                    self.runtime.is_running(),
+                    self.ui.as_ref().and_then(|ui| ui.snapshot.memory.as_ref()),
+                );
+                self.tray = Some(tray);
+            }
+            Err(error) => {
+                self.tray_status = Some(error.to_string());
+            }
+        }
+    }
+
+    fn refresh_data(&mut self) {
+        let runtime = self.runtime.snapshot();
+        if let Some(ui) = self.ui.as_mut() {
+            let mut fresh =
+                load_data_snapshot(&self.config.config_dir, &runtime, &self.system_locale);
+            fresh.settings = ui.snapshot.settings.clone();
+            fresh.memory = sample_current_process().ok();
+            ui.snapshot = fresh;
+            ui.preload_view_icons();
+        }
+        self.appearance = self
+            .ui
+            .as_ref()
+            .map(|ui| ui.snapshot.settings.clone())
+            .unwrap_or_else(|| self.appearance.clone());
+        if let Some(tray) = self.tray.as_ref() {
+            tray.refresh_labels(
+                &self.appearance,
+                runtime.gateway.running,
+                self.ui.as_ref().and_then(|ui| ui.snapshot.memory.as_ref()),
+            );
+        }
+        if let Some(pending) = self.pending_runtime {
+            let reached = if pending.target_running {
+                runtime.gateway.running || runtime.gateway.error.is_some()
+            } else {
+                !runtime.gateway.running
+            };
+            let settled = reached || pending.started.elapsed() > Duration::from_secs(5);
+            if settled {
+                self.pending_runtime = None;
+            }
+        }
+    }
+
+    fn begin_runtime_transition(&mut self, target_running: bool) {
+        self.pending_runtime = Some(PendingRuntime {
+            target_running,
+            started: Instant::now(),
+        });
+    }
+
+    fn apply_bind_host(&self, lan: bool) {
+        self.runtime.set_host(&bind_host(&self.config.host, lan));
+    }
+
+    fn save_port_from_editor(&mut self) -> Task<Message> {
+        let Some(ui) = self.ui.as_mut() else {
+            return Task::none();
+        };
+        let Ok(port) = ui
+            .port_draft
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| "gateway port must be between 1024 and 65535".to_string())
+            .and_then(|port| {
+                if port >= 1024 {
+                    Ok(port)
+                } else {
+                    Err("gateway port must be between 1024 and 65535".to_string())
+                }
+            })
+        else {
+            let _ = ui.save_port_draft();
+            return Task::none();
+        };
+        let current_port = ui.snapshot.settings.port;
+        let gateway_owns_port = current_port == port && self.runtime.is_running();
+        if !gateway_owns_port {
+            let host = bind_host(&self.config.host, ui.snapshot.settings.lan);
+            if let Err(error) = std::net::TcpListener::bind((host.as_str(), port)) {
+                ui.set_port_error(format!("Port {port} is already in use ({error})"));
+                self.refresh_tray_labels();
+                return Task::none();
+            }
+        }
+        let Ok(saved_port) = ui.save_port_draft() else {
+            self.refresh_tray_labels();
+            return Task::none();
+        };
+        self.appearance = ui.snapshot.settings.clone();
+        self.runtime.set_port(saved_port);
+        if self.runtime.is_running() {
+            self.runtime.restart();
+            self.begin_runtime_transition(true);
+        }
+        self.refresh_tray_labels();
+        Task::none()
+    }
+
+    fn persist_theme_cycle(&mut self) {
+        let next = match self.appearance.theme {
+            ThemePreference::System => ThemePreference::Light,
+            ThemePreference::Light => ThemePreference::Dark,
+            ThemePreference::Dark => ThemePreference::System,
+        };
+        let lang = self.appearance.language.clone();
+        let colorblind = self.appearance.colorblind;
+        match persist_appearance(
+            &self.config.config_dir,
+            &self.system_locale,
+            next,
+            &lang,
+            colorblind,
+        ) {
+            Ok(settings) => {
+                self.appearance = settings.clone();
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.snapshot.settings = settings;
+                }
+                self.refresh_tray_labels();
+            }
+            Err(error) => self.tray_status = Some(error),
+        }
+    }
+
+    fn refresh_tray_labels(&self) {
+        if let Some(tray) = self.tray.as_ref() {
+            tray.refresh_labels(
+                &self.appearance,
+                self.runtime.is_running(),
+                self.ui.as_ref().and_then(|ui| ui.snapshot.memory.as_ref()),
+            );
+        }
+    }
+
+    fn sample_rss(&mut self) {
+        let sample = sample_current_process().ok();
+        if let Some(ui) = self.ui.as_mut() {
+            ui.snapshot.memory = sample;
+        }
+        if let Some(tray) = self.tray.as_ref() {
+            tray.refresh_labels(&self.appearance, self.runtime.is_running(), sample.as_ref());
+        }
+    }
+
+    /// Update one daemon message.
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::InitTray => {
+                self.init_tray();
+                Task::none()
+            }
+            Message::SystemTheme(mode) => {
+                self.system_is_dark = matches!(mode, iced::theme::Mode::Dark);
+                Task::none()
+            }
+            Message::Refresh => {
+                self.refresh_data();
+                Task::none()
+            }
+            Message::PollRuntime => {
+                self.refresh_data();
+                Task::none()
+            }
+            Message::Navigate(view) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.activate(view);
+                    if matches!(view, View::Gateway | View::Usage | View::Plugins) {
+                        self.refresh_data();
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenSettings(tab) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.open_settings(tab);
+                }
+                Task::none()
+            }
+            Message::SearchChanged(value) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.search = value;
+                }
+                Task::none()
+            }
+            Message::PortChanged(value) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.port_draft = value;
+                    ui.port_error = None;
+                }
+                Task::none()
+            }
+            Message::SavePort => self.save_port_from_editor(),
+            Message::TextSizeChosen(size) => {
+                if let Some(ui) = self.ui.as_mut()
+                    && let Ok(settings) =
+                        persist_settings(&ui.config_dir, &ui.system_locale, |settings| {
+                            settings.text_size = Some(size);
+                        })
+                {
+                    ui.snapshot.settings = settings;
+                    self.refresh_data();
+                }
+                Task::none()
+            }
+            Message::TrayBehaviorChosen(behavior) => {
+                let mut changed = false;
+                if let Some(ui) = self.ui.as_mut()
+                    && matches!(behavior.as_str(), "panel" | "window")
+                    && let Ok(settings) =
+                        persist_settings(&ui.config_dir, &ui.system_locale, |settings| {
+                            settings.tray = Some(behavior);
+                        })
+                {
+                    ui.snapshot.settings = settings;
+                    changed = true;
+                    self.refresh_data();
+                }
+                if changed && self.tray.is_some() {
+                    self.tray = None;
+                    self.init_tray();
+                }
+                Task::none()
+            }
+            Message::ContrastToggled(enabled) => {
+                if let Some(ui) = self.ui.as_mut()
+                    && let Ok(settings) =
+                        persist_settings(&ui.config_dir, &ui.system_locale, |settings| {
+                            settings.contrast =
+                                Some(if enabled { "more" } else { "normal" }.to_string());
+                        })
+                {
+                    ui.snapshot.settings = settings;
+                    self.refresh_data();
+                }
+                Task::none()
+            }
+            Message::BirdToggled(enabled) => {
+                if let Some(ui) = self.ui.as_mut()
+                    && let Ok(settings) =
+                        persist_settings(&ui.config_dir, &ui.system_locale, |settings| {
+                            settings.no_bird = Some(!enabled);
+                        })
+                {
+                    ui.snapshot.settings = settings;
+                    self.refresh_data();
+                }
+                Task::none()
+            }
+            Message::DockChosen(choice) => {
+                if let Some(ui) = self.ui.as_mut()
+                    && matches!(choice.as_str(), "on" | "window" | "off")
+                    && let Ok(settings) =
+                        persist_settings(&ui.config_dir, &ui.system_locale, |settings| {
+                            settings.dock = Some(choice == "on");
+                            settings.dock_window = Some(choice == "window");
+                            settings.dock_never = Some(choice == "off");
+                        })
+                {
+                    ui.snapshot.settings = settings;
+                    self.refresh_data();
+                }
+                Task::none()
+            }
+            Message::LanToggled(enabled) => {
+                let mut saved = false;
+                if let Some(ui) = self.ui.as_mut()
+                    && ui.save_lan(enabled).is_ok()
+                {
+                    self.appearance = ui.snapshot.settings.clone();
+                    saved = true;
+                }
+                if saved {
+                    self.apply_bind_host(enabled);
+                    if self.runtime.is_running() {
+                        self.runtime.restart();
+                        self.begin_runtime_transition(true);
+                    }
+                }
+                Task::none()
+            }
+            Message::ThemeChosen(theme) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    let lang = ui.snapshot.settings.language.clone();
+                    let colorblind = ui.snapshot.settings.colorblind;
+                    let _ = ui.save_appearance(theme, &lang, colorblind);
+                    self.appearance = ui.snapshot.settings.clone();
+                }
+                self.refresh_tray_labels();
+                Task::none()
+            }
+            Message::LanguageChosen(language) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    let theme = ui.snapshot.settings.theme;
+                    let colorblind = ui.snapshot.settings.colorblind;
+                    let _ = ui.save_appearance(theme, &language, colorblind);
+                    self.appearance = ui.snapshot.settings.clone();
+                }
+                self.refresh_tray_labels();
+                Task::none()
+            }
+            Message::ColorblindToggled(enabled) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    let theme = ui.snapshot.settings.theme;
+                    let lang = ui.snapshot.settings.language.clone();
+                    let _ = ui.save_appearance(theme, &lang, enabled);
+                    self.appearance = ui.snapshot.settings.clone();
+                }
+                Task::none()
+            }
+            Message::ReduceMotionToggled(enabled) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    let _ = ui.save_reduce_motion(enabled);
+                }
+                Task::none()
+            }
+            Message::AddProvider => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.open_provider_editor(None);
+                }
+                Task::none()
+            }
+            Message::EditProvider(id) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    let row = ui
+                        .snapshot
+                        .providers
+                        .iter()
+                        .find(|row| row.id == id)
+                        .cloned();
+                    ui.open_provider_editor(row.as_ref());
+                }
+                Task::none()
+            }
+            Message::ProviderIdChanged(value) => {
+                if let Some(EditorState::Provider(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.id = value;
+                }
+                Task::none()
+            }
+            Message::ProviderNameChanged(value) => {
+                if let Some(EditorState::Provider(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.name = value;
+                }
+                Task::none()
+            }
+            Message::ProviderBaseUrlChanged(value) => {
+                if let Some(EditorState::Provider(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.base_url = value;
+                }
+                Task::none()
+            }
+            Message::ProviderModelsChanged(value) => {
+                if let Some(EditorState::Provider(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.models = value;
+                }
+                Task::none()
+            }
+            Message::ProviderKeyChanged(value) => {
+                if let Some(EditorState::Provider(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.key = value.0;
+                }
+                Task::none()
+            }
+            Message::SaveProviderDraft => {
+                let pending = self.ui.as_ref().and_then(|ui| {
+                    let EditorState::Provider(draft) = ui.editor.as_ref()? else {
+                        return None;
+                    };
+                    Some((ui.config_dir.clone(), draft.clone()))
+                });
+                if let Some((config_dir, draft)) = pending
+                    && let Some(ui) = self.ui.as_mut()
+                {
+                    match save_provider_draft(&config_dir, &draft) {
+                        Ok(()) => {
+                            ui.close_editor();
+                            ui.status = Some("provider saved".to_string());
+                            self.refresh_data();
+                        }
+                        Err(error) => ui.editor_error = Some(error),
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleProvider(id) => {
+                let pending = self.ui.as_mut().and_then(|ui| {
+                    let active = ui
+                        .snapshot
+                        .providers
+                        .iter()
+                        .find(|row| row.id == id)?
+                        .active;
+                    Some((ui.config_dir.clone(), !active))
+                });
+                if let Some((config_dir, active)) = pending {
+                    match set_provider_active(&config_dir, &id, active) {
+                        Ok(()) => self.refresh_data(),
+                        Err(error) => {
+                            if let Some(ui) = self.ui.as_mut() {
+                                ui.status = Some(error);
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::AddGroup => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.open_group_editor(None);
+                }
+                Task::none()
+            }
+            Message::EditGroup(id) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    let row = ui.snapshot.groups.iter().find(|row| row.id == id).cloned();
+                    ui.open_group_editor(row.as_ref());
+                }
+                Task::none()
+            }
+            Message::GroupIdChanged(value) => {
+                if let Some(EditorState::Group(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.id = value;
+                }
+                Task::none()
+            }
+            Message::GroupNameChanged(value) => {
+                if let Some(EditorState::Group(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.name = value;
+                }
+                Task::none()
+            }
+            Message::GroupMembersChanged(value) => {
+                if let Some(EditorState::Group(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.members = value;
+                }
+                Task::none()
+            }
+            Message::GroupRoutingChanged(value) => {
+                if let Some(EditorState::Group(draft)) =
+                    self.ui.as_mut().and_then(|ui| ui.editor.as_mut())
+                {
+                    draft.routing = value;
+                }
+                Task::none()
+            }
+            Message::SaveGroupDraft => {
+                let pending = self.ui.as_ref().and_then(|ui| {
+                    let EditorState::Group(draft) = ui.editor.as_ref()? else {
+                        return None;
+                    };
+                    Some((ui.config_dir.clone(), draft.clone()))
+                });
+                if let Some((config_dir, draft)) = pending
+                    && let Some(ui) = self.ui.as_mut()
+                {
+                    match save_group_draft(&config_dir, &draft) {
+                        Ok(()) => {
+                            ui.close_editor();
+                            ui.status = Some("routing group saved".to_string());
+                            self.refresh_data();
+                        }
+                        Err(error) => ui.editor_error = Some(error),
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleGroup(id) => {
+                let pending = self.ui.as_mut().and_then(|ui| {
+                    let disabled = ui.snapshot.groups.iter().find(|row| row.id == id)?.disabled;
+                    Some((ui.config_dir.clone(), !disabled))
+                });
+                if let Some((config_dir, active)) = pending {
+                    match set_group_active(&config_dir, &id, active) {
+                        Ok(()) => self.refresh_data(),
+                        Err(error) => {
+                            if let Some(ui) = self.ui.as_mut() {
+                                ui.status = Some(error);
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::CloseEditor => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.close_editor();
+                }
+                Task::none()
+            }
+            Message::PluginRemove(name) => {
+                if self.runtime.snapshot().gateway.host_running {
+                    if let Some(ui) = self.ui.as_mut() {
+                        ui.status =
+                            Some("Stop the gateway before removing a loaded plugin.".to_string());
+                    }
+                    return Task::none();
+                }
+                let Some(config_dir) = self.ui.as_ref().map(|ui| ui.config_dir.clone()) else {
+                    return Task::none();
+                };
+                Task::perform(
+                    remove_plugin_package(config_dir, name),
+                    Message::PluginMutationFinished,
+                )
+            }
+            Message::PluginMutationFinished(result) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.status = Some(match &result {
+                        Ok(()) => "plugin removed".to_string(),
+                        Err(error) => error.clone(),
+                    });
+                }
+                if result.is_ok() {
+                    self.refresh_data();
+                }
+                Task::none()
+            }
+            Message::OpenWindow => self.open_window_task(),
+            Message::WindowReady(_) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.snapshot.gateway = self.runtime.snapshot().gateway;
+                }
+                self.refresh_data();
+                if let Some(cycle) = self.cycle.as_mut()
+                    && cycle.phase == CyclePhase::AwaitingOpen
+                {
+                    cycle.phase = CyclePhase::OpenHold;
+                    cycle.deadline = Some(Instant::now() + cycle.delay);
+                    cycle.log("open_ready");
+                }
+                if self.tour.is_some() {
+                    Task::done(Message::TourTick)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::CloseRequested(id) => {
+                let _report = self.close_ui();
+                self.window = None;
+                window::close(id)
+            }
+            Message::Closed(id) => {
+                if self.window == Some(id) {
+                    self.window = None;
+                }
+                if self.ui.is_some() {
+                    let _ = self.close_ui();
+                }
+                if let Some(cycle) = self.cycle.as_mut()
+                    && cycle.phase == CyclePhase::Closing
+                {
+                    cycle.completed += 1;
+                    if cycle.completed >= cycle.rounds {
+                        cycle.phase = CyclePhase::FinalDwell;
+                        cycle.deadline = Some(Instant::now() + FINAL_CLOSE_DWELL);
+                        cycle.log("final_closed");
+                    } else {
+                        cycle.phase = CyclePhase::ClosedWait;
+                        cycle.deadline = Some(Instant::now() + cycle.delay);
+                        cycle.log("closed");
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleGateway => {
+                let target = !self.runtime.is_running();
+                if target {
+                    self.runtime.start();
+                } else {
+                    self.runtime.stop();
+                }
+                self.begin_runtime_transition(target);
+                Task::none()
+            }
+            Message::StartGateway => {
+                self.runtime.start();
+                self.begin_runtime_transition(true);
+                Task::none()
+            }
+            Message::StopGateway => {
+                self.runtime.stop();
+                self.begin_runtime_transition(false);
+                Task::none()
+            }
+            Message::RestartGateway => {
+                self.runtime.restart();
+                self.begin_runtime_transition(true);
+                Task::none()
+            }
+            Message::SampleRss => {
+                self.sample_rss();
+                Task::none()
+            }
+            Message::TrayMenu(id) => match id.as_str() {
+                "open" => self.open_window_task(),
+                "toggle-gateway" => {
+                    let target = !self.runtime.is_running();
+                    if target {
+                        self.runtime.start();
+                    } else {
+                        self.runtime.stop();
+                    }
+                    self.begin_runtime_transition(target);
+                    Task::none()
+                }
+                "toggle-theme" => {
+                    self.persist_theme_cycle();
+                    Task::none()
+                }
+                "rss" => {
+                    self.sample_rss();
+                    Task::none()
+                }
+                "quit" => Task::done(Message::Quit),
+                _ => Task::none(),
+            },
+            Message::TrayIconClicked => {
+                if self.appearance.tray == "window" {
+                    self.open_window_task()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ShotReady(shot) => {
+                let dimensions = format!("{}x{}", shot.size.width, shot.size.height);
+                if let Some(tour) = self.tour.as_mut()
+                    && let Some(name) = tour.in_flight.take()
+                {
+                    let path = tour.dir.join(&name);
+                    let result = image::RgbaImage::from_raw(
+                        shot.size.width,
+                        shot.size.height,
+                        shot.rgba.to_vec(),
+                    )
+                    .ok_or_else(|| "screenshot buffer size mismatch".to_string())
+                    .and_then(|image| image.save(&path).map_err(|error| error.to_string()));
+                    match result {
+                        Ok(()) => tour.log.push(format!("{name} {dimensions}")),
+                        Err(error) => tour.log.push(format!("{name} error={error}")),
+                    }
+                    tour.write_log();
+                }
+                Task::none()
+            }
+            Message::TourTick => self.tour_tick(),
+            Message::CycleTick => self.cycle_tick(),
+            Message::Quit => {
+                self.close_ui();
+                self.tray = None;
+                self.runtime.shutdown();
+                iced::exit()
+            }
+        }
+    }
+
+    /// Subscription table. Idle tray mode has no timer after the tray is built.
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            window::close_requests().map(Message::CloseRequested),
+            window::close_events().map(Message::Closed),
+            iced::system::theme_changes().map(Message::SystemTheme),
+            Subscription::run(tray_menu_stream).map(|event| Message::TrayMenu(event.id.0)),
+            Subscription::run(tray_click_stream),
+            Subscription::run(shutdown_signal_stream),
+        ];
+        if self.tray.is_none() {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(20)).map(|_| Message::InitTray));
+        }
+        if self.pending_runtime.is_some() {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(80)).map(|_| Message::PollRuntime));
+        }
+        if self.tour.as_ref().is_some_and(|tour| !tour.complete) && self.window.is_some() {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(160)).map(|_| Message::TourTick));
+        }
+        let cycle_active = self.cycle.as_ref().is_some_and(|cycle| {
+            matches!(
+                cycle.phase,
+                CyclePhase::OpenHold | CyclePhase::ClosedWait | CyclePhase::FinalDwell
+            )
+        });
+        if cycle_active {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(100)).map(|_| Message::CycleTick));
+        }
+        Subscription::batch(subscriptions)
+    }
+
+    /// iced custom theme derived from the exact semantic palette.
+    pub fn theme(&self, _window: window::Id) -> Option<Theme> {
+        let (palette, _) = self.effective_palette();
+        let iced_palette = iced::theme::Palette {
+            background: color(palette.bg),
+            text: color(palette.fg),
+            primary: color(palette.accent),
+            success: color(palette.green),
+            warning: color(palette.amber),
+            danger: color(palette.red),
+        };
+        Some(Theme::custom(
+            if palette.bg == SemanticPalette::light().bg {
+                "magpie-light"
+            } else {
+                "magpie-dark"
+            },
+            iced_palette,
+        ))
+    }
+
+    /// Render the one window owned by the daemon.
+    pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
+        let Some(ui) = self.ui.as_ref() else {
+            return container(space::vertical()).into();
+        };
+        render_window(ui, self.system_is_dark)
+    }
+
+    fn tour_tick(&mut self) -> Task<Message> {
+        let Some(window_id) = self.window else {
+            return Task::none();
+        };
+        let Some(tour) = self.tour.as_mut() else {
+            return Task::none();
+        };
+        if tour.complete || tour.in_flight.is_some() {
+            return Task::none();
+        }
+        if let Some(name) = tour.pending_capture.take() {
+            tour.in_flight = Some(name);
+            return window::screenshot(window_id).map(Message::ShotReady);
+        }
+        let Some(step) = tour.steps.pop_front() else {
+            tour.complete = true;
+            tour.log.push("complete".to_string());
+            tour.write_log();
+            let _ = std::fs::write(tour.dir.join("tour_complete"), "complete\n");
+            if self.config.tour_exit {
+                return Task::done(Message::Quit);
+            }
+            return Task::none();
+        };
+        tour.pending_capture = step.capture;
+        self.update(step.action)
+    }
+
+    fn cycle_tick(&mut self) -> Task<Message> {
+        let Some(cycle) = self.cycle.as_mut() else {
+            return Task::none();
+        };
+        let Some(deadline) = cycle.deadline else {
+            return Task::none();
+        };
+        if Instant::now() < deadline {
+            return Task::none();
+        }
+        match cycle.phase {
+            CyclePhase::OpenHold => {
+                cycle.phase = CyclePhase::Closing;
+                cycle.deadline = None;
+                cycle.log("closing");
+                let window_id = self.window.take();
+                let _ = self.close_ui();
+                window_id.map(window::close).unwrap_or_else(Task::none)
+            }
+            CyclePhase::ClosedWait => {
+                cycle.phase = CyclePhase::AwaitingOpen;
+                cycle.deadline = None;
+                self.open_window_task()
+            }
+            CyclePhase::FinalDwell => {
+                cycle.phase = CyclePhase::Complete;
+                cycle.deadline = None;
+                cycle.log("dwell_complete");
+                if cycle.exit_when_done {
+                    Task::done(Message::Quit)
+                } else {
+                    Task::none()
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+}
+
+impl Drop for DesktopApp {
+    fn drop(&mut self) {
+        let _ = self.close_ui();
+        self.tray = None;
+        self.runtime.shutdown();
+    }
+}
+
+fn tray_menu_stream() -> impl iced::futures::Stream<Item = MenuEvent> {
+    iced::futures::stream::unfold((), |()| async {
+        loop {
+            if let Ok(event) = MenuEvent::receiver().try_recv() {
+                return Some((event, ()));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+}
+
+fn tray_click_stream() -> impl iced::futures::Stream<Item = Message> {
+    iced::futures::stream::unfold((), |()| async {
+        loop {
+            if let Ok(event) = TrayIconEvent::receiver().try_recv()
+                && matches!(
+                    event,
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                )
+            {
+                return Some((Message::TrayIconClicked, ()));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+}
+
+fn shutdown_signal_stream() -> impl iced::futures::Stream<Item = Message> {
+    iced::futures::stream::once(async {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            if let Ok(mut signal) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                signal.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = terminate => {},
+        }
+        Message::Quit
+    })
+}
+
+/// Run the native `iced::daemon` desktop shell until Quit.
+pub fn run_desktop(config: DesktopConfig) -> iced::Result {
+    let boot_config = config.clone();
+    iced::daemon(
+        move || {
+            let mut app = DesktopApp::new(boot_config.clone());
+            let task = app.boot();
+            (app, task)
+        },
+        DesktopApp::update,
+        DesktopApp::view,
+    )
+    .title("magpie")
+    .antialiasing(true)
+    .subscription(DesktopApp::subscription)
+    .theme(DesktopApp::theme)
+    .run()
+}
+
+fn tray_icon() -> Icon {
+    let size = 32u32;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for y in 5..27 {
+        let half = ((y as i32 - 16).abs() / 2).max(1);
+        for x in (16 - half)..(16 + half) {
+            let index = ((y * size + x as u32) * 4) as usize;
+            rgba[index..index + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
+    Icon::from_rgba(rgba, size, size).expect("32x32 tray icon is valid")
+}
+
+fn system_locale() -> String {
+    if let Some(locale) = env_locale(|key| std::env::var(key).ok()) {
+        return locale;
+    }
+    std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            parse_apple_languages(&String::from_utf8_lossy(&output.stdout))
+                .into_iter()
+                .next()
+        })
+        .unwrap_or_else(|| "en-US".to_string())
+}
+
+fn bind_host(configured: &str, lan: bool) -> String {
+    if lan {
+        "0.0.0.0".to_string()
+    } else {
+        configured.to_string()
+    }
+}
+
+fn normalize_icon_name(name: &str) -> String {
+    let tail = name.rsplit('/').next().unwrap_or(name);
+    if tail.ends_with(".svg") {
+        tail.to_string()
+    } else {
+        format!("{tail}.svg")
+    }
+}
+
+fn color(hex: &str) -> Color {
+    iced_color(hex).unwrap_or(Color::BLACK)
+}
+
+fn alpha(color: Color, alpha: f32) -> Color {
+    Color { a: alpha, ..color }
+}
+
+fn card_style(palette: SemanticPalette, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(color(palette.fg)),
+        background: Some(Background::Color(color(palette.card))),
+        border: Border {
+            color: color(palette.line),
+            width: 1.0,
+            radius: radius.into(),
+        },
+        shadow: Shadow {
+            color: alpha(Color::BLACK, 0.06),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 2.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+fn subtle_style(palette: SemanticPalette, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(color(palette.fg)),
+        background: Some(Background::Color(color(palette.card_2))),
+        border: Border {
+            color: color(palette.line_2),
+            width: 1.0,
+            radius: radius.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+fn pill_style(
+    _palette: SemanticPalette,
+    fill: &'static str,
+    ink: &'static str,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(color(ink)),
+        background: Some(Background::Color(color(fill))),
+        border: Border {
+            radius: 999.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+fn button_style(
+    palette: SemanticPalette,
+    primary: bool,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, ink, border_color) = if primary {
+            (
+                if hovered {
+                    color(palette.accent).scale_alpha(0.88)
+                } else {
+                    color(palette.accent)
+                },
+                color(palette.accent_fg),
+                color(palette.accent),
+            )
+        } else if active {
+            (color(palette.sel), color(palette.fg), color(palette.line))
+        } else if hovered {
+            (
+                color(palette.pill_hover),
+                color(palette.fg),
+                color(palette.line),
+            )
+        } else {
+            (
+                color(palette.card),
+                color(palette.fg_2),
+                color(palette.line),
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(
+                if matches!(status, button::Status::Disabled) {
+                    color(palette.pill)
+                } else {
+                    background
+                },
+            )),
+            text_color: if matches!(status, button::Status::Disabled) {
+                color(palette.muted)
+            } else {
+                ink
+            },
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 7.0.into(),
+            },
+            shadow: if primary {
+                Shadow {
+                    color: alpha(Color::BLACK, 0.10),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 2.0,
+                }
+            } else {
+                Shadow::default()
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+fn text_input_style(
+    palette: SemanticPalette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, status| text_input::Style {
+        background: Background::Color(color(palette.card)),
+        border: Border {
+            color: if matches!(status, text_input::Status::Focused { .. }) {
+                color(palette.accent)
+            } else {
+                color(palette.line)
+            },
+            width: if matches!(status, text_input::Status::Focused { .. }) {
+                1.5
+            } else {
+                1.0
+            },
+            radius: 7.0.into(),
+        },
+        icon: color(palette.muted),
+        placeholder: color(palette.muted),
+        value: color(palette.fg),
+        selection: color(palette.accent_soft),
+    }
+}
+
+fn ui_card<'a>(
+    content: impl Into<Element<'a, Message>>,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    container(content)
+        .padding(14)
+        .width(Length::Fill)
+        .style(card_style(palette, 12.0))
+        .into()
+}
+
+fn ui_subtle<'a>(
+    content: impl Into<Element<'a, Message>>,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    container(content)
+        .padding(10)
+        .width(Length::Fill)
+        .style(subtle_style(palette, 8.0))
+        .into()
+}
+
+fn badge<'a>(
+    label: impl Into<String>,
+    foreground: &'static str,
+    background: &'static str,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let label = label.into();
+    container(text(label).size(10.5).color(color(foreground)))
+        .padding(Padding::from([2.0, 8.0]))
+        .style(pill_style(palette, background, foreground))
+        .into()
+}
+
+fn primary_button<'a>(
+    label: impl Into<String>,
+    message: Message,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let label: String = label.into();
+    button(text(label).size(12.5).color(color(palette.accent_fg)))
+        .padding(Padding::from([7.0, 12.0]))
+        .on_press(message)
+        .style(button_style(palette, true, false))
+        .into()
+}
+
+fn secondary_button<'a>(
+    label: impl Into<String>,
+    message: Option<Message>,
+    active: bool,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let label: String = label.into();
+    button(text(label).size(12.0))
+        .padding(Padding::from([6.0, 10.0]))
+        .on_press_maybe(message)
+        .style(button_style(palette, false, active))
+        .into()
+}
+
+fn section_label<'a>(label: &'a str, palette: SemanticPalette) -> Element<'a, Message> {
+    text(label)
+        .size(10.5)
+        .font(Font {
+            weight: iced::font::Weight::Semibold,
+            ..Font::DEFAULT
+        })
+        .color(color(palette.muted))
+        .into()
+}
+
+fn empty_state<'a>(
+    title: impl Into<String>,
+    body: impl Into<String>,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    ui_card(
+        column![
+            text(title.into()).size(14).color(color(palette.fg)),
+            text(body.into()).size(12).color(color(palette.muted)),
+            secondary_button(
+                tr(Language::En, TextKey::PendingBackend),
+                None,
+                false,
+                palette
+            ),
+        ]
+        .spacing(8),
+        palette,
+    )
+}
+
+fn render_window(ui: &DesktopUiState, system_is_dark: bool) -> Element<'_, Message> {
+    let palette = ui.snapshot.palette(system_is_dark);
+    let sidebar = sidebar(ui, palette);
+    let main = container(
+        column![topbar(ui, palette), scrollable(page(ui, palette))]
+            .spacing(0)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill);
+    row![sidebar, main]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn sidebar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let mut nav = column![
+        row![
+            text("●").size(12).color(color(palette.accent)),
+            text("magpie").size(15).font(Font {
+                weight: iced::font::Weight::Bold,
+                ..Font::DEFAULT
+            }),
+            text("native").size(10).color(color(palette.muted)),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+        space::vertical().height(12),
+    ]
+    .spacing(2);
+    for view in View::ALL {
+        if view == View::Skydive {
+            nav = nav.push(space::vertical().height(5));
+        }
+        if view == View::Sessions {
+            nav = nav.push(nav_group(TextKey::MyData, lang, palette));
+        } else if view == View::Providers {
+            nav = nav.push(nav_group(TextKey::MyModels, lang, palette));
+        } else if view == View::Gateway {
+            nav = nav.push(nav_group(TextKey::Insights, lang, palette));
+        } else if view == View::Plugins {
+            nav = nav.push(nav_group(TextKey::Extend, lang, palette));
+        }
+        nav = nav.push(nav_button(ui, view, palette));
+    }
+    let settings = secondary_button(
+        tr(lang, TextKey::Settings),
+        Some(Message::OpenSettings(SettingsTab::General)),
+        ui.settings_open,
+        palette,
+    );
+    let footer = column![
+        space::vertical().height(Length::Fill),
+        container(settings).width(Length::Fill),
+    ]
+    .height(Length::Fill);
+    container(
+        column![
+            container(nav).padding(Padding {
+                top: 24.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 10.0,
+            }),
+            footer
+        ]
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(SIDEBAR_WIDTH))
+    .height(Length::Fill)
+    .padding(Padding {
+        top: 0.0,
+        right: 8.0,
+        bottom: 10.0,
+        left: 8.0,
+    })
+    .style(move |_| container::Style {
+        background: Some(Background::Color(color(palette.card_2))),
+        border: Border {
+            color: color(palette.line),
+            width: 1.0,
+            ..Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn nav_group<'a>(key: TextKey, lang: Language, palette: SemanticPalette) -> Element<'a, Message> {
+    container(section_label(tr(lang, key), palette))
+        .padding(Padding {
+            top: 12.0,
+            right: 8.0,
+            bottom: 3.0,
+            left: 8.0,
+        })
+        .into()
+}
+
+fn nav_button<'a>(
+    ui: &'a DesktopUiState,
+    view: View,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let active = !ui.settings_open && ui.view == view;
+    let label = tr(ui.lang(), view_key(view));
+    let glyph = match view {
+        View::Agents => "○",
+        View::Sessions => "◌",
+        View::Library => "▤",
+        View::Artifacts => "◇",
+        View::Providers => "◆",
+        View::Routing => "⑂",
+        View::Groups => "▦",
+        View::Gateway => "▣",
+        View::Usage => "▥",
+        View::Masking => "⬡",
+        View::Plugins => "⬡",
+        View::Skydive => "⌁",
+    };
+    button(
+        container(
+            row![
+                text(glyph).size(12).color(if active {
+                    color(palette.accent)
+                } else {
+                    color(palette.muted)
+                }),
+                text(label).size(13).color(color(palette.fg)),
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Start),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(30.0))
+    .padding(Padding::from([0.0, 8.0]))
+    .on_press(Message::Navigate(view))
+    .style(button_style(palette, false, active))
+    .into()
+}
+
+fn topbar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let running = ui.snapshot.gateway.running;
+    let rss = ui
+        .snapshot
+        .memory
+        .as_ref()
+        .map(|sample| format!("RSS {:.1} MiB", sample.rss_mib()))
+        .unwrap_or_else(|| tr(lang, TextKey::ViewRss).to_string());
+    container(
+        row![
+            text(if ui.settings_open {
+                tr(lang, TextKey::Settings)
+            } else {
+                tr(lang, view_key(ui.view))
+            })
+            .size(14)
+            .font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
+            space::horizontal(),
+            badge(
+                if running {
+                    tr(lang, TextKey::Connected)
+                } else {
+                    tr(lang, TextKey::Disconnected)
+                },
+                if running {
+                    palette.green
+                } else {
+                    palette.muted
+                },
+                if running {
+                    palette.green_soft
+                } else {
+                    palette.pill
+                },
+                palette
+            ),
+            secondary_button(rss, Some(Message::SampleRss), false, palette),
+            secondary_button(
+                tr(lang, TextKey::Settings),
+                Some(Message::OpenSettings(SettingsTab::General)),
+                ui.settings_open,
+                palette,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .padding(Padding::from([0.0, 16.0])),
+    )
+    .height(Length::Fixed(TOPBAR_HEIGHT))
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(color(palette.bg))),
+        border: Border {
+            color: color(palette.line),
+            width: 1.0,
+            ..Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn view_key(view: View) -> TextKey {
+    match view {
+        View::Agents => TextKey::Agents,
+        View::Sessions => TextKey::Sessions,
+        View::Library => TextKey::Library,
+        View::Artifacts => TextKey::Artifacts,
+        View::Providers => TextKey::Providers,
+        View::Routing => TextKey::Routing,
+        View::Groups => TextKey::RoutingGroups,
+        View::Gateway => TextKey::Gateway,
+        View::Usage => TextKey::Usage,
+        View::Masking => TextKey::Masking,
+        View::Plugins => TextKey::Plugins,
+        View::Skydive => TextKey::Skydive,
+    }
+}
+
+fn page<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Message> {
+    if ui.settings_open {
+        return settings_page(ui, palette);
+    }
+    let content = match ui.view {
+        View::Agents => agents_page(ui, palette),
+        View::Sessions => sessions_page(ui, palette),
+        View::Library => library_page(ui, palette),
+        View::Artifacts => artifacts_page(ui, palette),
+        View::Providers => providers_page(ui, palette),
+        View::Routing => routing_page(ui, palette),
+        View::Groups => groups_page(ui, palette),
+        View::Gateway => gateway_page(ui, palette),
+        View::Usage => usage_page(ui, palette),
+        View::Masking => masking_page(ui, palette),
+        View::Plugins => plugins_page(ui, palette),
+        View::Skydive => skydive_page(ui, palette),
+    };
+    container(container(content).max_width(1200.0).width(Length::Fill))
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .padding(Padding::from([18.0, 24.0]))
+        .into()
+}
+
+fn page_header<'a>(
+    ui: &'a DesktopUiState,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    palette: SemanticPalette,
+    show_search: bool,
+) -> Element<'a, Message> {
+    let mut actions = row![].spacing(8).align_y(Alignment::Center);
+    if show_search {
+        let placeholder = format!("{}…", tr(ui.lang(), TextKey::Search));
+        actions = actions.push(
+            text_input(&placeholder, &ui.search)
+                .on_input(Message::SearchChanged)
+                .padding(Padding::from([7.0, 10.0]))
+                .size(12.5)
+                .width(Length::Fixed(250.0))
+                .style(text_input_style(palette)),
+        );
+    }
+    column![
+        row![
+            column![
+                text(title.into()).size(22).font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                }),
+                text(subtitle.into()).size(12).color(color(palette.muted)),
+            ]
+            .spacing(4),
+            space::horizontal(),
+            actions,
+        ]
+        .align_y(Alignment::Center),
+        space::vertical().height(14),
+    ]
+    .into()
+}
+
+fn mode_badge(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let language = ui.lang();
+    badge(
+        if ui.view.has_live_backend() {
+            tr(language, TextKey::RealData)
+        } else {
+            tr(language, TextKey::PendingBackend)
+        },
+        if ui.view.has_live_backend() {
+            palette.accent
+        } else {
+            palette.amber
+        },
+        if ui.view.has_live_backend() {
+            palette.accent_soft
+        } else {
+            palette.amber_soft
+        },
+        palette,
+    )
+}
+
+fn metric_card<'a>(
+    label: impl Into<String>,
+    value: impl Into<String>,
+    hint: impl Into<String>,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    ui_card(
+        column![
+            text(label.into()).size(11).color(color(palette.muted)),
+            text(value.into()).size(22).font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
+            text(hint.into()).size(11).color(color(palette.faint)),
+        ]
+        .spacing(4),
+        palette,
+    )
+}
+
+fn agents_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Agents),
+            "Connect Claude Code, Codex and other local agents",
+            palette,
+            true,
+        ),
+        row![mode_badge(ui, palette), space::horizontal()],
+        space::vertical().height(12),
+        ui_card(
+            row![
+                text("PROFILES").size(10.5).color(color(palette.muted)),
+                badge("default", palette.fg, palette.pill, palette),
+                space::horizontal(),
+                secondary_button("＋ Save current", None, false, palette),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            palette,
+        ),
+        space::vertical().height(12),
+        empty_state(
+            tr(lang, TextKey::NoAgents),
+            "Phase 4 wires Agent discovery and configuration. Profiles and the card layout are ready.",
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn sessions_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Sessions),
+            "Search, inspect and organize local agent sessions",
+            palette,
+            true,
+        ),
+        row![
+            badge("All agents", palette.fg, palette.pill, palette),
+            mode_badge(ui, palette)
+        ],
+        space::vertical().height(12),
+        ui_card(
+            column![
+                text("Local session access").size(13),
+                text("Sessions stay unread until an agent enables access in Phase 4.")
+                    .size(12)
+                    .color(color(palette.muted)),
+                row![
+                    secondary_button("Allow read access", None, false, palette),
+                    secondary_button("Trash", None, false, palette),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8),
+            palette,
+        ),
+        space::vertical().height(12),
+        empty_state(
+            tr(lang, TextKey::NoSessions),
+            "Folder groups, session detail and trash restore will use the Phase 4 session index.",
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn library_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let counts: Vec<Element<'_, Message>> = ui
+        .snapshot
+        .library_counts
+        .iter()
+        .map(|(name, count)| {
+            container(
+                row![
+                    text(name.clone()).size(12.5),
+                    space::horizontal(),
+                    badge(
+                        count.to_string(),
+                        palette.accent,
+                        palette.accent_soft,
+                        palette
+                    ),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([9.0, 12.0]))
+            .width(Length::Fill)
+            .style(subtle_style(palette, 8.0))
+            .into()
+        })
+        .collect();
+    let mut list = column![].spacing(8);
+    for item in counts {
+        list = list.push(item);
+    }
+    if ui.snapshot.library_counts.values().all(|count| *count == 0) {
+        list = list.push(empty_state(
+            tr(lang, TextKey::NoLibrary),
+            "MCP servers, Skills and other shared entries appear here once configured.",
+            palette,
+        ));
+    }
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Library),
+            "Instructions, MCP servers, skills and shared agent context",
+            palette,
+            true,
+        ),
+        row![
+            badge("Instructions", palette.fg, palette.pill, palette),
+            badge("Memory", palette.fg, palette.pill, palette),
+            badge("MCP servers", palette.accent, palette.accent_soft, palette),
+            badge("Skills", palette.fg, palette.pill, palette),
+            space::horizontal(),
+            mode_badge(ui, palette),
+        ]
+        .spacing(6),
+        space::vertical().height(12),
+        ui_card(list, palette),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn artifacts_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Artifacts),
+            "Small pages, documents and shared previews",
+            palette,
+            true,
+        ),
+        row![
+            secondary_button("New from template", None, false, palette),
+            secondary_button("Import shared URL", None, false, palette),
+            secondary_button("Share server", None, false, palette),
+            space::horizontal(),
+            mode_badge(ui, palette),
+        ]
+        .spacing(8),
+        space::vertical().height(10),
+        row![
+            badge("All", palette.fg, palette.sel, palette),
+            badge("Pinned", palette.fg_2, palette.pill, palette),
+            badge("Shared", palette.fg_2, palette.pill, palette),
+            badge("Archived", palette.fg_2, palette.pill, palette),
+        ]
+        .spacing(6),
+        space::vertical().height(12),
+        ui_card(
+            row![
+                metric_card("SQLite docs", ui.snapshot.artifact_docs.to_string(), "usage.db", palette),
+                metric_card(
+                    "Stored bytes",
+                    human_bytes(ui.snapshot.artifact_bytes.max(0) as u64),
+                    "artifact totals",
+                    palette,
+                ),
+            ]
+            .spacing(10),
+            palette,
+        ),
+        space::vertical().height(12),
+        empty_state(
+            tr(lang, TextKey::NoArtifacts),
+            "The artifact browser and share server remain Phase 4 work; the local document totals are live.",
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn providers_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let mut rows = ui.filtered_providers();
+    rows.sort_by_key(|provider| !provider.active);
+    let mut list = column![].spacing(0);
+    let mut showed_disabled = false;
+    if rows.is_empty() {
+        list = list.push(empty_state(
+            if ui.search.trim().is_empty() {
+                tr(lang, TextKey::NoProviders)
+            } else {
+                tr(lang, TextKey::NoMatches)
+            },
+            "Add a provider from the Phase 1 providers.json schema or install a plugin provider.",
+            palette,
+        ));
+    } else {
+        for (index, provider) in rows.into_iter().enumerate() {
+            if !provider.active && !showed_disabled {
+                showed_disabled = true;
+                list = list.push(
+                    container(
+                        row![
+                            section_label("TURNED OFF", palette),
+                            badge(
+                                ui.snapshot
+                                    .providers
+                                    .iter()
+                                    .filter(|row| !row.active)
+                                    .count()
+                                    .to_string(),
+                                palette.fg_2,
+                                palette.pill,
+                                palette
+                            ),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding::from([10.0, 14.0]))
+                    .width(Length::Fill)
+                    .style(subtle_style(palette, 8.0)),
+                );
+            } else if index > 0 {
+                list = list.push(
+                    container(space::vertical().height(1.0))
+                        .width(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(color(palette.line_2))),
+                            ..container::Style::default()
+                        }),
+                );
+            }
+            list = list.push(provider_row(ui, provider, palette));
+        }
+    }
+    let mut content = column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Providers),
+            format!(
+                "{} providers · {} active · {} plugin-fed",
+                ui.snapshot.providers.len(),
+                ui.snapshot.providers.iter().filter(|p| p.active).count(),
+                ui.snapshot.dynamic_providers,
+            ),
+            palette,
+            true,
+        ),
+        row![
+            mode_badge(ui, palette),
+            space::horizontal(),
+            secondary_button("Select", None, false, palette),
+            primary_button("Add provider", Message::AddProvider, palette),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(0)
+    .width(Length::Fill);
+    if let Some(editor) = provider_editor(ui, palette) {
+        content = content.push(space::vertical().height(12)).push(editor);
+    }
+    content
+        .push(space::vertical().height(12))
+        .push(
+            container(list)
+                .width(Length::Fill)
+                .style(card_style(palette, 12.0)),
+        )
+        .into()
+}
+
+fn provider_row<'a>(
+    ui: &'a DesktopUiState,
+    provider: &'a ProviderRow,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let icon = provider
+        .icon
+        .as_deref()
+        .map(normalize_icon_name)
+        .and_then(|name| ui.icons.peek(&name))
+        .map(|handle| svg::Svg::new(handle).width(24).height(24));
+    let logo: Element<'_, Message> = if let Some(icon) = icon {
+        container(icon)
+            .padding(4)
+            .style(subtle_style(palette, 7.0))
+            .into()
+    } else {
+        let initial = provider
+            .name
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
+        container(text(initial).size(13).color(color(palette.accent)))
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .padding(6)
+            .style(pill_style(palette, palette.accent_soft, palette.accent))
+            .into()
+    };
+    let model_summary = if provider.models.is_empty() {
+        "No models".to_string()
+    } else {
+        format!(
+            "{} models · {}",
+            provider.models.len(),
+            provider.models.join(", ")
+        )
+    };
+    container(
+        row![
+            logo,
+            column![
+                row![
+                    text(provider.name.clone())
+                        .size(13)
+                        .color(color(palette.fg)),
+                    text(provider.id.clone())
+                        .size(11)
+                        .color(color(palette.muted)),
+                    if provider.plugin {
+                        Element::from(badge(
+                            "plugin",
+                            palette.accent,
+                            palette.accent_soft,
+                            palette,
+                        ))
+                    } else {
+                        Element::from(space::horizontal().width(Length::Shrink))
+                    },
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(model_summary).size(11.5).color(color(palette.muted)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            row![
+                badge(
+                    if provider.active {
+                        tr(ui.lang(), TextKey::Active)
+                    } else {
+                        tr(ui.lang(), TextKey::Disabled)
+                    },
+                    if provider.active {
+                        palette.green
+                    } else {
+                        palette.muted
+                    },
+                    if provider.active {
+                        palette.green_soft
+                    } else {
+                        palette.pill
+                    },
+                    palette
+                ),
+                if provider.plugin {
+                    Element::from(secondary_button("plugin", None, false, palette))
+                } else {
+                    Element::from(
+                        row![
+                            secondary_button(
+                                "Edit",
+                                Some(Message::EditProvider(provider.id.clone())),
+                                false,
+                                palette
+                            ),
+                            secondary_button(
+                                if provider.active { "Disable" } else { "Enable" },
+                                Some(Message::ToggleProvider(provider.id.clone())),
+                                false,
+                                palette
+                            ),
+                        ]
+                        .spacing(6),
+                    )
+                },
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .padding(Padding::from([10.0, 14.0])),
+    )
+    .width(Length::Fill)
+    .into()
+}
+
+fn editor_field<'a>(
+    label: &'a str,
+    input: Element<'a, Message>,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    column![text(label).size(11.5).color(color(palette.muted)), input,]
+        .spacing(4)
+        .width(Length::Fill)
+        .into()
+}
+
+fn editor_text<'a>(
+    label: &'a str,
+    value: &'a str,
+    placeholder: &'a str,
+    on_input: fn(String) -> Message,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    editor_field(
+        label,
+        text_input(placeholder, value)
+            .on_input(on_input)
+            .padding(Padding::from([7.0, 10.0]))
+            .size(12.5)
+            .style(text_input_style(palette))
+            .into(),
+        palette,
+    )
+}
+
+fn editor_error<'a>(
+    error: Option<&'a String>,
+    palette: SemanticPalette,
+) -> Option<Element<'a, Message>> {
+    error.map(|error| {
+        text(error.clone())
+            .size(11.5)
+            .color(color(palette.red))
+            .into()
+    })
+}
+
+fn provider_editor<'a>(
+    ui: &'a DesktopUiState,
+    palette: SemanticPalette,
+) -> Option<Element<'a, Message>> {
+    let Some(EditorState::Provider(draft)) = ui.editor.as_ref() else {
+        return None;
+    };
+    let id_input: Element<'a, Message> = if draft.editing {
+        text_input("provider id", &draft.id)
+            .padding(Padding::from([7.0, 10.0]))
+            .size(12.5)
+            .style(text_input_style(palette))
+            .into()
+    } else {
+        text_input("provider id", &draft.id)
+            .on_input(Message::ProviderIdChanged)
+            .padding(Padding::from([7.0, 10.0]))
+            .size(12.5)
+            .style(text_input_style(palette))
+            .into()
+    };
+    let key_input = text_input(
+        if draft.editing {
+            "leave blank to keep the stored key"
+        } else {
+            "optional API key"
+        },
+        draft.key.as_str(),
+    )
+    .secure(true)
+    .on_input(|value| Message::ProviderKeyChanged(SecretText(value)))
+    .padding(Padding::from([7.0, 10.0]))
+    .size(12.5)
+    .style(text_input_style(palette));
+    let mut card = column![
+        row![
+            text(if draft.editing {
+                "Edit provider"
+            } else {
+                "Add provider"
+            })
+            .size(14),
+            space::horizontal(),
+            secondary_button("Close", Some(Message::CloseEditor), false, palette),
+        ]
+        .align_y(Alignment::Center),
+        row![
+            editor_field("PROVIDER ID", id_input, palette),
+            editor_text(
+                "DISPLAY NAME",
+                &draft.name,
+                "Provider name",
+                Message::ProviderNameChanged,
+                palette,
+            ),
+        ]
+        .spacing(10),
+        row![
+            editor_text(
+                "CHAT BASE URL",
+                &draft.base_url,
+                if draft.editing {
+                    "leave blank to keep the stored URL"
+                } else {
+                    "https://api.example.com/v1"
+                },
+                Message::ProviderBaseUrlChanged,
+                palette,
+            ),
+            editor_field("API KEY", key_input.into(), palette),
+        ]
+        .spacing(10),
+        editor_text(
+            "MODELS",
+            &draft.models,
+            "gpt-5, gpt-5-mini",
+            Message::ProviderModelsChanged,
+            palette,
+        ),
+    ]
+    .spacing(9);
+    if let Some(error) = editor_error(ui.editor_error.as_ref(), palette) {
+        card = card.push(error);
+    }
+    card = card.push(
+        row![
+            primary_button("Save provider", Message::SaveProviderDraft, palette),
+            secondary_button("Cancel", Some(Message::CloseEditor), false, palette),
+        ]
+        .spacing(7),
+    );
+    Some(ui_card(card, palette))
+}
+
+fn group_editor<'a>(
+    ui: &'a DesktopUiState,
+    palette: SemanticPalette,
+) -> Option<Element<'a, Message>> {
+    let Some(EditorState::Group(draft)) = ui.editor.as_ref() else {
+        return None;
+    };
+    let id_input: Element<'a, Message> = if draft.editing {
+        text_input("group id", &draft.id)
+            .padding(Padding::from([7.0, 10.0]))
+            .size(12.5)
+            .style(text_input_style(palette))
+            .into()
+    } else {
+        text_input("group id", &draft.id)
+            .on_input(Message::GroupIdChanged)
+            .padding(Padding::from([7.0, 10.0]))
+            .size(12.5)
+            .style(text_input_style(palette))
+            .into()
+    };
+    let mut card = column![
+        row![
+            text(if draft.editing {
+                "Edit routing group"
+            } else {
+                "New routing group"
+            })
+            .size(14),
+            space::horizontal(),
+            secondary_button("Close", Some(Message::CloseEditor), false, palette),
+        ]
+        .align_y(Alignment::Center),
+        row![
+            editor_field("GROUP ID", id_input, palette),
+            editor_text(
+                "DISPLAY NAME",
+                &draft.name,
+                "Fast responses",
+                Message::GroupNameChanged,
+                palette,
+            ),
+        ]
+        .spacing(10),
+        row![
+            editor_text(
+                "MEMBERS",
+                &draft.members,
+                "provider/model, other-provider/model",
+                Message::GroupMembersChanged,
+                palette,
+            ),
+            editor_text(
+                "ROUTING STRATEGY",
+                &draft.routing,
+                "priority / weighted",
+                Message::GroupRoutingChanged,
+                palette,
+            ),
+        ]
+        .spacing(10),
+    ]
+    .spacing(9);
+    if let Some(error) = editor_error(ui.editor_error.as_ref(), palette) {
+        card = card.push(error);
+    }
+    card = card.push(
+        row![
+            primary_button("Save group", Message::SaveGroupDraft, palette),
+            secondary_button("Cancel", Some(Message::CloseEditor), false, palette),
+        ]
+        .spacing(7),
+    );
+    Some(ui_card(card, palette))
+}
+
+fn routing_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let providers: Vec<Element<'_, Message>> = ui
+        .snapshot
+        .providers
+        .iter()
+        .filter(|provider| provider.active)
+        .take(6)
+        .map(|provider| {
+            let models = provider
+                .models
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui_subtle(
+                row![
+                    column![
+                        text(provider.name.clone()).size(12.5),
+                        text(if models.is_empty() {
+                            provider.protocols.join(" / ")
+                        } else {
+                            models
+                        })
+                        .size(10.5)
+                        .color(color(palette.muted)),
+                    ],
+                    space::horizontal(),
+                    badge("ready", palette.green, palette.green_soft, palette),
+                ]
+                .align_y(Alignment::Center),
+                palette,
+            )
+        })
+        .collect();
+    let mut candidates = column![].spacing(6);
+    if providers.is_empty() {
+        candidates = candidates.push(empty_state(
+            tr(lang, TextKey::NoProviders),
+            "Routing candidates come from active providers and routing groups.",
+            palette,
+        ));
+    } else {
+        for provider in providers {
+            candidates = candidates.push(provider);
+        }
+    }
+    let gateway = &ui.snapshot.gateway;
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Routing),
+            "Live, as the gateway decides",
+            palette,
+            false,
+        ),
+        row![
+            mode_badge(ui, palette),
+            space::horizontal(),
+            secondary_button(
+                "Routing groups ›",
+                Some(Message::Navigate(View::Groups)),
+                false,
+                palette,
+            ),
+            secondary_button("Settings ›", Some(Message::OpenSettings(SettingsTab::Models)), false, palette),
+        ]
+        .spacing(8),
+        space::vertical().height(12),
+        ui_card(
+            row![
+                ui_subtle(
+                    column![
+                        text("REQUEST").size(10.5).color(color(palette.muted)),
+                        text("Agent / API client").size(13),
+                        text("OpenAI · Anthropic · Gemini").size(11).color(color(palette.muted)),
+                    ]
+                    .spacing(4),
+                    palette,
+                ),
+                text("→").size(20).color(color(palette.accent)),
+                ui_subtle(
+                    column![
+                        text("MAGPIE HUB").size(10.5).color(color(palette.muted)),
+                        text(format!("{} models", gateway.models)).size(13),
+                        text(format!("{} in flight", gateway.in_flight)).size(11).color(color(palette.muted)),
+                    ]
+                    .spacing(4),
+                    palette,
+                ),
+                text("→").size(20).color(color(palette.accent)),
+                container(candidates).width(Length::FillPortion(3)),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            palette,
+        ),
+        space::vertical().height(12),
+        row![
+            metric_card("Requests", gateway.requests.to_string(), "current ledger", palette),
+            metric_card("In flight", gateway.in_flight.to_string(), "live concurrency", palette),
+            metric_card(
+                "Routing mode",
+                ui.snapshot
+                    .settings
+                    .gateway_mode
+                    .clone()
+                    .unwrap_or_else(|| "auto".to_string()),
+                format!(
+                    "retry {} · {}",
+                    ui.snapshot.settings.retry_count.unwrap_or(3),
+                    ui.snapshot.settings.retry_codes.as_deref().unwrap_or("429,5xx")
+                ),
+                palette,
+            ),
+        ]
+        .spacing(10),
+        space::vertical().height(12),
+        empty_state(
+            "Request trace",
+            "Candidate order and live failures are active. Per-request trace history lands with Phase 4.",
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn groups_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let groups = ui.filtered_groups();
+    let enabled = ui
+        .snapshot
+        .groups
+        .iter()
+        .filter(|group| !group.disabled)
+        .count();
+    let mut list = column![].spacing(8);
+    if groups.is_empty() {
+        list = list.push(empty_state(
+            if ui.search.trim().is_empty() {
+                tr(lang, TextKey::NoGroups)
+            } else {
+                tr(lang, TextKey::NoMatches)
+            },
+            "Routing groups from providers.json appear here with their members and strategy.",
+            palette,
+        ));
+    } else {
+        for group in groups {
+            let members = if group.members.is_empty() {
+                "No members".to_string()
+            } else {
+                group.members.join(" · ")
+            };
+            list = list.push(ui_card(
+                row![
+                    column![
+                        row![
+                            text(group.name.clone()).size(13),
+                            text(group.id.clone())
+                                .size(10.5)
+                                .color(color(palette.muted)),
+                        ]
+                        .spacing(8),
+                        text(members).size(11.5).color(color(palette.muted)),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                    badge(
+                        group.routing.clone().unwrap_or_else(|| "auto".to_string()),
+                        palette.accent,
+                        palette.accent_soft,
+                        palette
+                    ),
+                    badge(
+                        if group.disabled {
+                            tr(lang, TextKey::Disabled)
+                        } else {
+                            tr(lang, TextKey::Enabled)
+                        },
+                        if group.disabled {
+                            palette.muted
+                        } else {
+                            palette.green
+                        },
+                        if group.disabled {
+                            palette.pill
+                        } else {
+                            palette.green_soft
+                        },
+                        palette
+                    ),
+                    secondary_button(
+                        "Edit",
+                        Some(Message::EditGroup(group.id.clone())),
+                        false,
+                        palette,
+                    ),
+                    secondary_button(
+                        if group.disabled { "Enable" } else { "Disable" },
+                        Some(Message::ToggleGroup(group.id.clone())),
+                        false,
+                        palette,
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                palette,
+            ));
+        }
+    }
+    let mut content = column![
+        page_header(
+            ui,
+            tr(lang, TextKey::RoutingGroups),
+            format!("{} groups · {enabled} on", ui.snapshot.groups.len()),
+            palette,
+            true,
+        ),
+        row![
+            mode_badge(ui, palette),
+            space::horizontal(),
+            secondary_button("Plans", None, false, palette),
+            secondary_button("Import", None, false, palette),
+            primary_button("New group", Message::AddGroup, palette),
+        ]
+        .spacing(8),
+    ]
+    .spacing(0)
+    .width(Length::Fill);
+    if let Some(editor) = group_editor(ui, palette) {
+        content = content.push(space::vertical().height(12)).push(editor);
+    }
+    content.push(space::vertical().height(12)).push(list).into()
+}
+
+fn gateway_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let gateway = &ui.snapshot.gateway;
+    let addr = gateway
+        .addr
+        .clone()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", ui.snapshot.settings.port));
+    let models: Vec<Element<'_, Message>> = ui
+        .snapshot
+        .providers
+        .iter()
+        .flat_map(|provider| {
+            provider.models.iter().map(move |model| {
+                ui_subtle(
+                    row![
+                        text(format!("{}/{}", provider.id, model)).size(11.5),
+                        space::horizontal(),
+                        badge("model", palette.fg_2, palette.pill, palette),
+                    ],
+                    palette,
+                )
+            })
+        })
+        .take(12)
+        .collect();
+    let mut model_list = column![].spacing(6);
+    if models.is_empty() {
+        model_list = model_list.push(empty_state(
+            tr(lang, TextKey::NoProviders),
+            "The gateway discovers models from active providers.",
+            palette,
+        ));
+    } else {
+        for model in models {
+            model_list = model_list.push(model);
+        }
+    }
+    let toggle = if gateway.running {
+        primary_button(
+            tr(lang, TextKey::StopGateway),
+            Message::StopGateway,
+            palette,
+        )
+    } else {
+        primary_button(
+            tr(lang, TextKey::StartGateway),
+            Message::StartGateway,
+            palette,
+        )
+    };
+    let mut status_lines = column![
+        row![
+            text(if gateway.running {
+                tr(lang, TextKey::Active)
+            } else {
+                tr(lang, TextKey::GatewayStopped)
+            })
+            .size(18)
+            .font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
+            badge(
+                if gateway.running {
+                    "running"
+                } else {
+                    "stopped"
+                },
+                if gateway.running {
+                    palette.green
+                } else {
+                    palette.muted
+                },
+                if gateway.running {
+                    palette.green_soft
+                } else {
+                    palette.pill
+                },
+                palette
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        text(addr.clone()).size(12.5).font(Font::MONOSPACE),
+        text(format!(
+            "{} providers · {} models · {} in flight · {} requests",
+            gateway.providers, gateway.models, gateway.in_flight, gateway.requests
+        ))
+        .size(12)
+        .color(color(palette.muted)),
+    ]
+    .spacing(6);
+    if let Some(error) = gateway.error.as_ref() {
+        status_lines = status_lines.push(text(error.clone()).size(11.5).color(color(palette.red)));
+    }
+    let connect_code = format!("export OPENAI_BASE_URL=\"{addr}/v1\"\ncurl \"{addr}/v1/models\"",);
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Gateway),
+            "One local endpoint for every agent and protocol",
+            palette,
+            false,
+        ),
+        ui_card(
+            row![
+                status_lines.width(Length::Fill),
+                toggle,
+                secondary_button(
+                    tr(lang, TextKey::RestartGateway),
+                    Some(Message::RestartGateway),
+                    false,
+                    palette
+                ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            palette,
+        ),
+        space::vertical().height(12),
+        row![
+            metric_card(
+                "Tokens",
+                gateway.tokens.to_string(),
+                "settled this process",
+                palette
+            ),
+            metric_card(
+                "Requests",
+                gateway.requests.to_string(),
+                "current ledger",
+                palette
+            ),
+            metric_card(
+                "Cost",
+                format!("${:.4}", gateway.cost_usd),
+                "estimated USD",
+                palette,
+            ),
+            metric_card(
+                "Host RSS",
+                human_bytes(gateway.host_rss_bytes),
+                if gateway.host_running {
+                    "plugin host running"
+                } else {
+                    "plugin host lazy"
+                },
+                palette,
+            ),
+        ]
+        .spacing(10),
+        space::vertical().height(12),
+        ui_card(
+            column![
+                row![
+                    text("Connect").size(13),
+                    space::horizontal(),
+                    badge(
+                        "OpenAI compatible",
+                        palette.accent,
+                        palette.accent_soft,
+                        palette
+                    ),
+                ],
+                ui_subtle(text(connect_code).size(11.5).font(Font::MONOSPACE), palette),
+                text("Share on local network")
+                    .size(12)
+                    .color(color(palette.muted)),
+                row![
+                    secondary_button(
+                        "Off",
+                        Some(Message::LanToggled(false)),
+                        !ui.snapshot.settings.lan,
+                        palette
+                    ),
+                    secondary_button(
+                        "Local network",
+                        Some(Message::LanToggled(true)),
+                        ui.snapshot.settings.lan,
+                        palette
+                    ),
+                ]
+                .spacing(6),
+            ]
+            .spacing(9),
+            palette,
+        ),
+        space::vertical().height(12),
+        ui_card(
+            column![
+                row![
+                    text("Models").size(13),
+                    space::horizontal(),
+                    badge(
+                        format!("{} on screen", models_len(ui)),
+                        palette.fg_2,
+                        palette.pill,
+                        palette
+                    ),
+                ],
+                model_list,
+            ]
+            .spacing(9),
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn models_len(ui: &DesktopUiState) -> usize {
+    ui.snapshot
+        .providers
+        .iter()
+        .filter(|provider| provider.active)
+        .map(|provider| provider.models.len())
+        .sum()
+}
+
+fn usage_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let gateway = &ui.snapshot.gateway;
+    let mut legend = row![].spacing(9).align_y(Alignment::Center);
+    for (index, series) in palette.series.into_iter().enumerate() {
+        let swatch = container(space::vertical().height(6.0))
+            .width(Length::Fixed(24.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color(series))),
+                border: Border {
+                    radius: 3.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+        let pattern = if ui.snapshot.settings.colorblind {
+            [
+                "solid",
+                "long dash",
+                "short dash",
+                "dot",
+                "dash dot",
+                "dense",
+                "dotted",
+            ][index]
+        } else {
+            ""
+        };
+        legend = legend.push(
+            row![
+                swatch,
+                text(if pattern.is_empty() {
+                    format!("Series {}", index + 1)
+                } else {
+                    format!("Series {} · {pattern}", index + 1)
+                })
+                .size(10.5)
+                .color(color(palette.muted)),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        );
+    }
+    let chart = ui_subtle(
+        column![
+            text("No chartable history in this build")
+                .size(13)
+                .color(color(palette.fg)),
+            text("The current in-memory ledger is shown in the cards above. No synthetic bars are drawn; request history and line patterns will bind to the Phase 4 store.")
+                .size(11.5)
+                .color(color(palette.muted)),
+            legend,
+        ]
+        .spacing(8),
+        palette,
+    );
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Usage),
+            "Current gateway ledger and durable SQLite usage count",
+            palette,
+            false,
+        ),
+        row![
+            badge("Overview", palette.accent, palette.accent_soft, palette),
+            badge("Requests", palette.fg_2, palette.pill, palette),
+            badge("Sessions", palette.fg_2, palette.pill, palette),
+            badge("Context", palette.fg_2, palette.pill, palette),
+            space::horizontal(),
+            badge("Today", palette.fg, palette.sel, palette),
+            badge("24 hours", palette.fg_2, palette.pill, palette),
+            badge("7 days", palette.fg_2, palette.pill, palette),
+            badge("All", palette.fg_2, palette.pill, palette),
+        ]
+        .spacing(6),
+        space::vertical().height(12),
+        row![
+            metric_card("Tokens", gateway.tokens.to_string(), "in-memory settlement ledger", palette),
+            metric_card("Requests", gateway.requests.to_string(), "in-memory settlement ledger", palette),
+            metric_card(
+                "Cost",
+                format!("${:.4}", gateway.cost_usd),
+                "estimated USD",
+                palette,
+            ),
+            metric_card(
+                "SQLite rows",
+                ui.snapshot.usage_rows.to_string(),
+                "durable usage_records",
+                palette,
+            ),
+        ]
+        .spacing(10),
+        space::vertical().height(12),
+        ui_card(
+            column![
+                row![
+                    text("Traffic by series").size(13),
+                    space::horizontal(),
+                    text(if ui.snapshot.settings.colorblind {
+                        "Okabe–Ito colorblind-safe palette"
+                    } else {
+                        "Default series palette"
+                    })
+                    .size(11)
+                    .color(color(palette.muted)),
+                ],
+                chart,
+                row![
+                    metric_card("Agents", "Phase 4", "aggregation pending", palette),
+                    metric_card("Models", ui.snapshot.providers.iter().map(|p| p.models.len()).sum::<usize>().to_string(), "configured models", palette),
+                    metric_card("Accounts", ui.snapshot.providers.len().to_string(), "providers", palette),
+                ]
+                .spacing(10),
+            ]
+            .spacing(12),
+            palette,
+        ),
+        space::vertical().height(12),
+        empty_state(
+            "Historical request table",
+            "The in-memory ledger and SQLite row count are live. Full aggregation, CSV export and request history land in Phase 4.",
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn masking_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Masking),
+            "Privacy filtering and what a provider was allowed to see",
+            palette,
+            false,
+        ),
+        row![mode_badge(ui, palette), space::horizontal()],
+        space::vertical().height(12),
+        row![
+            metric_card("Masked values", "0", "7-day Phase 4 history", palette),
+            metric_card("Requests", "0", "local masking history", palette),
+            metric_card("Held back", "0", "awaiting classifier", palette),
+            metric_card("Put back", "0", "restored before sending", palette),
+        ]
+        .spacing(10),
+        space::vertical().height(12),
+        ui_card(
+            column![
+                text("How masking works").size(14),
+                text("Sensitive values are replaced locally before the request leaves magpie. Original values, replacements and the matching rule stay on this Mac.")
+                    .size(12)
+                    .color(color(palette.muted)),
+                row![
+                    badge("1 · Detect", palette.accent, palette.accent_soft, palette),
+                    text("→").size(15).color(color(palette.muted)),
+                    badge("2 · Replace", palette.accent, palette.accent_soft, palette),
+                    text("→").size(15).color(color(palette.muted)),
+                    badge("3 · Restore", palette.accent, palette.accent_soft, palette),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(9),
+            palette,
+        ),
+        space::vertical().height(12),
+        empty_state(
+            tr(lang, TextKey::NoMasking),
+            "The masking summary, tutorials and request/value table are complete UI shells; the redact engine lands in Phase 4.",
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn plugins_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let plugins = ui.filtered_plugins();
+    let mut list = column![].spacing(8);
+    if plugins.is_empty() {
+        list = list.push(empty_state(
+            if ui.search.trim().is_empty() {
+                tr(lang, TextKey::NoPlugins)
+            } else {
+                tr(lang, TextKey::NoMatches)
+            },
+            "Install packages with `magpie-rs plugins install <spec>`; installed rows come from plugins/node_modules.",
+            palette,
+        ));
+    } else {
+        for plugin in plugins {
+            list = list.push(ui_card(
+                row![
+                    container(text("P").size(12).color(color(palette.accent)))
+                        .width(Length::Fixed(30.0))
+                        .height(Length::Fixed(30.0))
+                        .padding(6)
+                        .style(pill_style(palette, palette.accent_soft, palette.accent)),
+                    column![
+                        text(plugin.name.clone()).size(13),
+                        text(format!("v{}", plugin.version))
+                            .size(11)
+                            .color(color(palette.muted)),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    if plugin.gateway_hook {
+                        Element::from(badge(
+                            "gateway hook",
+                            palette.green,
+                            palette.green_soft,
+                            palette,
+                        ))
+                    } else {
+                        Element::from(badge("loaded", palette.fg_2, palette.pill, palette))
+                    },
+                    secondary_button(
+                        "Remove",
+                        Some(Message::PluginRemove(plugin.name.clone())),
+                        false,
+                        palette,
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                palette,
+            ));
+        }
+    }
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Plugins),
+            format!(
+                "{} installed · {} dynamic providers · host {}",
+                ui.snapshot.plugins.len(),
+                ui.snapshot.dynamic_providers,
+                if ui.snapshot.gateway.host_running { "running" } else { "lazy" },
+            ),
+            palette,
+            true,
+        ),
+        row![
+            badge("Built-in", palette.fg_2, palette.pill, palette),
+            badge("Discover", palette.fg_2, palette.pill, palette),
+            badge(
+                format!("Installed · {}", ui.snapshot.plugins.len()),
+                palette.accent,
+                palette.accent_soft,
+                palette
+            ),
+            space::horizontal(),
+            mode_badge(ui, palette),
+        ]
+        .spacing(6),
+        space::vertical().height(12),
+        list,
+        space::vertical().height(12),
+        ui_card(
+            column![
+                text("Discover marketplace").size(13),
+                text("Catalog browsing and live npm verification are Phase 4 backends. Installed packages and plugin-fed providers above are read from disk.")
+                    .size(12)
+                    .color(color(palette.muted)),
+                row![
+                    secondary_button("Open plugins folder", None, false, palette),
+                    secondary_button("Check updates", None, false, palette),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8),
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn skydive_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Skydive),
+            "Let a visual model operate this Mac through a native permission boundary",
+            palette,
+            false,
+        ),
+        row![mode_badge(ui, palette), space::horizontal()],
+        space::vertical().height(12),
+        ui_card(
+            row![
+                column![
+                    text("Let ChatGPT use this Mac").size(14),
+                    text("Screen capture, keyboard/mouse control and microphone access are explicit macOS permissions.")
+                        .size(12)
+                        .color(color(palette.muted)),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                badge("Off", palette.muted, palette.pill, palette),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            palette,
+        ),
+        space::vertical().height(12),
+        ui_card(
+            column![
+                text("macOS permissions").size(13),
+                permission_row("Screen recording", "Required to see windows", palette),
+                permission_row("Accessibility", "Required to control keyboard and pointer", palette),
+                permission_row("Microphone", "Optional live voice input", palette),
+                text("The independent engine, WebRTC bridge and permission automation remain Phase 4 work.")
+                    .size(11.5)
+                    .color(color(palette.muted)),
+            ]
+            .spacing(8),
+            palette,
+        ),
+        space::vertical().height(12),
+        ui_card(
+            column![
+                row![
+                    text("How it works for you").size(13),
+                    space::horizontal(),
+                    badge("Balanced", palette.accent, palette.accent_soft, palette),
+                ],
+                row![
+                    metric_card("Model", "Not selected", "account pending", palette),
+                    metric_card("Action speed", "Balanced", "Deliberate · Balanced · Fast", palette),
+                    metric_card("Memory", "30 days", "encrypted history pending", palette),
+                ]
+                .spacing(10),
+                secondary_button("Advanced", None, false, palette),
+            ]
+            .spacing(10),
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn permission_row<'a>(
+    title: &'a str,
+    detail: &'a str,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    ui_subtle(
+        row![
+            column![
+                text(title).size(12.5),
+                text(detail).size(11).color(color(palette.muted)),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            badge("Not granted", palette.amber, palette.amber_soft, palette),
+            secondary_button("Open Settings", None, false, palette),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        palette,
+    )
+}
+
+fn human_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn settings_page(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let mut tabs_a = row![].spacing(4);
+    let mut tabs_b = row![].spacing(4);
+    for (index, tab) in SettingsTab::ALL.into_iter().enumerate() {
+        let control = secondary_button(
+            tr(lang, tab.key()),
+            Some(Message::OpenSettings(tab)),
+            ui.settings_tab == tab,
+            palette,
+        );
+        if index < 5 {
+            tabs_a = tabs_a.push(control);
+        } else {
+            tabs_b = tabs_b.push(control);
+        }
+    }
+    let body = match ui.settings_tab {
+        SettingsTab::General => settings_general(ui, palette),
+        SettingsTab::Allowances => settings_info(
+            "Allowances",
+            &[
+                (
+                    "Menu-bar allowances",
+                    "Provider quota cards and refresh policy are configured by plugins.",
+                ),
+                ("Currency", "USD · inherited from settings.json"),
+                (
+                    "Alert channels",
+                    "Telegram, Discord, Bark and webhook settings stay in settings.json.",
+                ),
+            ],
+            palette,
+        ),
+        SettingsTab::Network => settings_network(ui, palette),
+        SettingsTab::Models => settings_info(
+            "Models",
+            &[
+                (
+                    "Provider sources",
+                    &format!(
+                        "{} configured · {} active",
+                        ui.snapshot.providers.len(),
+                        ui.snapshot.providers.iter().filter(|p| p.active).count()
+                    ),
+                ),
+                ("Routing groups", &ui.snapshot.groups.len().to_string()),
+                (
+                    "Retry policy",
+                    &format!(
+                        "{} retries · codes {}",
+                        ui.snapshot.settings.retry_count.unwrap_or(3),
+                        ui.snapshot
+                            .settings
+                            .retry_codes
+                            .as_deref()
+                            .unwrap_or("429,5xx")
+                    ),
+                ),
+            ],
+            palette,
+        ),
+        SettingsTab::Privacy => settings_info(
+            "Privacy & Security",
+            &[
+                ("Masking", "Redaction controls and rules land in Phase 4."),
+                (
+                    "LAN sharing",
+                    if ui.snapshot.settings.lan {
+                        "Enabled for the configured gateway port"
+                    } else {
+                        "Loopback only"
+                    },
+                ),
+                (
+                    "Credentials",
+                    "Secrets are never copied into UI state or rendered text.",
+                ),
+            ],
+            palette,
+        ),
+        SettingsTab::Observability => settings_info(
+            "Observability",
+            &[
+                ("Current gateway", "In-memory ledger counters are live."),
+                (
+                    "Telemetry export",
+                    "OpenTelemetry exporter remains a later phase.",
+                ),
+            ],
+            palette,
+        ),
+        SettingsTab::Sync => {
+            let config_dir = ui.snapshot.config_dir.clone();
+            settings_info(
+                "Sync and backup",
+                &[
+                    ("Backends", "WebDAV, S3 and GitHub sync remain Phase 4."),
+                    ("Local config", config_dir.as_str()),
+                ],
+                palette,
+            )
+        }
+        SettingsTab::Plugins => settings_info(
+            "Plugins",
+            &[
+                ("Installed packages", &ui.snapshot.plugins.len().to_string()),
+                (
+                    "Dynamic providers",
+                    &ui.snapshot.dynamic_providers.to_string(),
+                ),
+                (
+                    "Host",
+                    if ui.snapshot.gateway.host_running {
+                        "Running"
+                    } else {
+                        "Lazy (starts on first plugin call)"
+                    },
+                ),
+            ],
+            palette,
+        ),
+        SettingsTab::About => settings_about(ui, palette),
+    };
+    column![
+        page_header(
+            ui,
+            tr(lang, TextKey::Settings),
+            "Appearance, language, isolated runtime and application information",
+            palette,
+            false,
+        ),
+        ui_card(column![tabs_a, tabs_b].spacing(6), palette),
+        space::vertical().height(12),
+        body,
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn settings_general(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let settings = &ui.snapshot.settings;
+    let appearance = ui_card(
+        column![
+            row![
+                column![
+                    text(tr(lang, TextKey::Appearance)).size(13),
+                    text("Light, Dark or the current macOS appearance; chart series and chrome update immediately.")
+                        .size(11.5)
+                        .color(color(palette.muted)),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                row![
+                    secondary_button(
+                        tr(lang, TextKey::System),
+                        Some(Message::ThemeChosen(ThemePreference::System)),
+                        settings.theme == ThemePreference::System,
+                        palette
+                    ),
+                    secondary_button(
+                        tr(lang, TextKey::Light),
+                        Some(Message::ThemeChosen(ThemePreference::Light)),
+                        settings.theme == ThemePreference::Light,
+                        palette
+                    ),
+                    secondary_button(
+                        tr(lang, TextKey::Dark),
+                        Some(Message::ThemeChosen(ThemePreference::Dark)),
+                        settings.theme == ThemePreference::Dark,
+                        palette
+                    ),
+                ]
+                .spacing(5),
+            ]
+            .align_y(Alignment::Center),
+            divider(palette),
+            setting_toggle(
+                tr(lang, TextKey::ColorblindMode),
+                "Okabe–Ito series palette with distinct chart line patterns in the upstream UI.",
+                settings.colorblind,
+                Message::ColorblindToggled(!settings.colorblind),
+                palette,
+            ),
+            divider(palette),
+            setting_toggle(
+                tr(lang, TextKey::ReduceMotion),
+                "Holds animations still.",
+                settings.reduce_motion,
+                Message::ReduceMotionToggled(!settings.reduce_motion),
+                palette,
+            ),
+            divider(palette),
+            setting_choices(
+                "Text size",
+                "Persisted zoom preference; native iced text scaling remains PARTIAL(P3).",
+                [100, 110, 115, 120, 125, 150]
+                    .into_iter()
+                    .map(|size| {
+                        (
+                            format!("{size}%"),
+                            Message::TextSizeChosen(size),
+                            settings.text_size == size,
+                        )
+                    })
+                    .collect(),
+                palette,
+            ),
+            divider(palette),
+            setting_toggle(
+                "Increase contrast",
+                "Darker text and clearer edges, matching macOS Increase Contrast.",
+                settings.contrast == "more",
+                Message::ContrastToggled(settings.contrast != "more"),
+                palette,
+            ),
+            divider(palette),
+            setting_toggle(
+                "Loading bird",
+                "Stored upstream preference; the native shell draws no loading animation yet.",
+                !settings.no_bird,
+                Message::BirdToggled(settings.no_bird),
+                palette,
+            ),
+            divider(palette),
+            setting_choices(
+                "Open from the menu bar",
+                "Choose what a menu-bar click opens.",
+                vec![
+                    (
+                        "Quick panel".to_string(),
+                        Message::TrayBehaviorChosen("panel".to_string()),
+                        settings.tray == "panel",
+                    ),
+                    (
+                        "Main window".to_string(),
+                        Message::TrayBehaviorChosen("window".to_string()),
+                        settings.tray == "window",
+                    ),
+                ],
+                palette,
+            ),
+            divider(palette),
+            setting_choices(
+                "Show in Dock",
+                "Persisted preference; this bundle keeps LSUIElement enabled.",
+                vec![
+                    (
+                        "Hide".to_string(),
+                        Message::DockChosen("off".to_string()),
+                        settings.dock == "off",
+                    ),
+                    (
+                        "With window".to_string(),
+                        Message::DockChosen("window".to_string()),
+                        settings.dock == "window",
+                    ),
+                    (
+                        "Show".to_string(),
+                        Message::DockChosen("on".to_string()),
+                        settings.dock == "on",
+                    ),
+                ],
+                palette,
+            ),
+        ]
+        .spacing(10),
+        palette,
+    );
+    let language = ui_card(
+        column![
+            column![
+                column![
+                    text(tr(lang, TextKey::Language)).size(13),
+                    text(format!(
+                        "Effective language: {}",
+                        settings.effective_language.code()
+                    ))
+                    .size(11.5)
+                    .color(color(palette.muted)),
+                ]
+                .spacing(3),
+                row![
+                    secondary_button(
+                        tr(lang, TextKey::System),
+                        Some(Message::LanguageChosen("system".to_string())),
+                        settings.language == "system",
+                        palette
+                    ),
+                    secondary_button(
+                        "简体中文",
+                        Some(Message::LanguageChosen("zh".to_string())),
+                        settings.language == "zh",
+                        palette
+                    ),
+                    secondary_button(
+                        "English",
+                        Some(Message::LanguageChosen("en".to_string())),
+                        settings.language == "en",
+                        palette
+                    ),
+                    secondary_button(
+                        "繁體中文",
+                        Some(Message::LanguageChosen("zh-TW".to_string())),
+                        settings.language == "zh-TW",
+                        palette
+                    ),
+                    secondary_button(
+                        "日本語",
+                        Some(Message::LanguageChosen("ja".to_string())),
+                        settings.language == "ja",
+                        palette
+                    ),
+                    secondary_button(
+                        "Deutsch",
+                        Some(Message::LanguageChosen("de".to_string())),
+                        settings.language == "de",
+                        palette
+                    ),
+                    secondary_button(
+                        "한국어",
+                        Some(Message::LanguageChosen("ko".to_string())),
+                        settings.language == "ko",
+                        palette
+                    ),
+                ]
+                .spacing(5),
+            ]
+            .spacing(8),
+            divider(palette),
+            row![
+                text("System fonts").size(12.5).width(Length::Fill),
+                text("SF Pro Text · PingFang SC · SF Mono / Menlo")
+                    .size(11.5)
+                    .color(color(palette.muted)),
+            ],
+        ]
+        .spacing(10),
+        palette,
+    );
+    column![
+        appearance,
+        space::vertical().height(12),
+        language,
+        space::vertical().height(12),
+        ui_card(
+            row![
+                metric_card(
+                    tr(lang, TextKey::ConfigDirectory),
+                    short_path(&ui.snapshot.config_dir),
+                    ui.snapshot.config_dir.clone(),
+                    palette
+                ),
+                metric_card(
+                    tr(lang, TextKey::GatewayPort),
+                    settings.port.to_string(),
+                    format!("http://127.0.0.1:{}", settings.port),
+                    palette
+                ),
+                metric_card(
+                    tr(lang, TextKey::Memory),
+                    ui.snapshot
+                        .memory
+                        .as_ref()
+                        .map(|sample| format!("{:.1} MiB", sample.rss_mib()))
+                        .unwrap_or_else(|| "—".to_string()),
+                    "current process RSS",
+                    palette
+                ),
+            ]
+            .spacing(10),
+            palette
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn settings_network(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    let settings = &ui.snapshot.settings;
+    let port_valid = ui
+        .port_draft
+        .trim()
+        .parse::<u16>()
+        .is_ok_and(|port| port >= 1024);
+    ui_card(
+        column![
+            row![
+                column![
+                    text(tr(lang, TextKey::GatewayPort)).size(13),
+                    text(format!(
+                        "http://127.0.0.1:{} · range 1024–65535",
+                        settings.port
+                    ))
+                    .size(11.5)
+                    .color(color(palette.muted)),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                text_input("13425", &ui.port_draft)
+                    .on_input(Message::PortChanged)
+                    .padding(Padding::from([7.0, 10.0]))
+                    .size(12.5)
+                    .width(Length::Fixed(130.0))
+                    .style(text_input_style(palette)),
+                primary_button(tr(lang, TextKey::Save), Message::SavePort, palette),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            if let Some(error) = ui.port_error.as_ref() {
+                Element::from(text(error.clone()).size(11.5).color(color(palette.red)))
+            } else if !port_valid {
+                Element::from(
+                    text("Enter an integer from 1024 to 65535.")
+                        .size(11.5)
+                        .color(color(palette.red)),
+                )
+            } else {
+                Element::from(
+                    text(format!(
+                        "{}: {}",
+                        tr(lang, TextKey::PortStatus),
+                        if ui.snapshot.gateway.running {
+                            tr(lang, TextKey::Active)
+                        } else {
+                            tr(lang, TextKey::GatewayStopped)
+                        }
+                    ))
+                    .size(11.5)
+                    .color(color(palette.muted)),
+                )
+            },
+            divider(palette),
+            setting_toggle(
+                "Share on local network",
+                "When off, only 127.0.0.1 can call the gateway.",
+                settings.lan,
+                Message::LanToggled(!settings.lan),
+                palette,
+            ),
+            divider(palette),
+            row![
+                column![
+                    text(tr(lang, TextKey::ConfigDirectory)).size(12.5),
+                    text(ui.snapshot.config_dir.clone())
+                        .size(11.5)
+                        .color(color(palette.muted)),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                badge("isolated", palette.green, palette.green_soft, palette),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+        palette,
+    )
+}
+
+fn settings_about(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    let lang = ui.lang();
+    column![
+        ui_card(
+            column![
+                row![
+                    container(text("●").size(18).color(color(palette.accent)))
+                        .padding(7)
+                        .style(pill_style(palette, palette.accent_soft, palette.accent)),
+                    column![
+                        text("MagpieRS").size(18).font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        }),
+                        text(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                            .size(12)
+                            .color(color(palette.muted)),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    badge("native", palette.accent, palette.accent_soft, palette),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                divider(palette),
+                row![
+                    metric_card(
+                        "Renderer",
+                        "iced 0.14",
+                        "tiny-skia · CPU · no wgpu",
+                        palette
+                    ),
+                    metric_card(
+                        "Memory",
+                        ui.snapshot
+                            .memory
+                            .as_ref()
+                            .map(|sample| format!("{:.1} MiB", sample.rss_mib()))
+                            .unwrap_or_else(|| "—".to_string()),
+                        "current process RSS",
+                        palette
+                    ),
+                    metric_card("Fonts", "0 bytes", "system font stacks only", palette),
+                ]
+                .spacing(10),
+            ]
+            .spacing(10),
+            palette,
+        ),
+        space::vertical().height(12),
+        ui_card(
+            column![
+                text(tr(lang, TextKey::ConfigDirectory)).size(13),
+                text(ui.snapshot.config_dir.clone())
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .color(color(palette.muted)),
+                divider(palette),
+                row![
+                    text("Icon assets").size(12.5).width(Length::Fill),
+                    text(format!(
+                        "{} embedded · {} loaded lazily",
+                        crate::icons::available_icon_count(),
+                        ui.icons.len()
+                    ))
+                    .size(11.5)
+                    .color(color(palette.muted)),
+                ],
+                row![
+                    text("Gateway").size(12.5).width(Length::Fill),
+                    text(if ui.snapshot.gateway.running {
+                        ui.snapshot.gateway.addr.as_deref().unwrap_or("running")
+                    } else {
+                        "stopped"
+                    })
+                    .size(11.5)
+                    .color(color(palette.muted)),
+                ],
+            ]
+            .spacing(8),
+            palette,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn settings_info<'a>(
+    title: &'a str,
+    rows: &[(&'a str, &str)],
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let mut content = column![text(title).size(14)].spacing(10);
+    for (index, (label, value)) in rows.iter().enumerate() {
+        if index > 0 {
+            content = content.push(divider(palette));
+        }
+        content = content.push(
+            row![
+                text((*label).to_string()).size(12.5).width(Length::Fill),
+                text(value.to_string())
+                    .size(11.5)
+                    .color(color(palette.muted)),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    content = content.push(divider(palette));
+    content = content.push(
+        text("This page preserves the upstream tab and row structure while its backend remains clearly marked for a later phase.")
+            .size(11.5)
+            .color(color(palette.muted)),
+    );
+    ui_card(content, palette)
+}
+
+fn setting_toggle<'a>(
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    enabled: bool,
+    message: Message,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    row![
+        column![
+            text(title.into()).size(12.5),
+            text(detail.into()).size(11.5).color(color(palette.muted)),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        secondary_button(
+            if enabled { "On" } else { "Off" },
+            Some(message),
+            enabled,
+            palette
+        ),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn setting_choices<'a>(
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    choices: Vec<(String, Message, bool)>,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let mut buttons = row![].spacing(5);
+    for (label, message, active) in choices {
+        buttons = buttons.push(secondary_button(label, Some(message), active, palette));
+    }
+    row![
+        column![
+            text(title.into()).size(12.5),
+            text(detail.into()).size(11.5).color(color(palette.muted)),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        buttons,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn divider<'a>(palette: SemanticPalette) -> Element<'a, Message> {
+    container(space::vertical().height(1.0))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color(palette.line_2))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn short_path(path: &str) -> String {
+    if path.chars().count() <= 30 {
+        return path.to_string();
+    }
+    let tail: String = path
+        .chars()
+        .rev()
+        .take(29)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn isolated_app() -> (tempfile::TempDir, DesktopApp) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{
+              "providers":[
+                {"id":"openai","name":"OpenAI","icon":"openai","models":["gpt-5"],"chat":"http://127.0.0.1:9/v1"},
+                {"id":"anthropic","name":"Anthropic","icon":"anthropic","models":["claude"],"anthropic":"http://127.0.0.1:9/v1"}
+              ],
+              "groups":[{"id":"fast","name":"Fast","members":["openai/gpt-5"],"routing":"priority"}]
+            }"#,
+        )
+        .expect("providers");
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"theme":"system","lang":"zh","colorblind":false,"port":13425,"unknownField":42}"#,
+        )
+        .expect("settings");
+        let mut config = DesktopConfig::new(dir.path(), "127.0.0.1", 13425, DesktopMode::Gui);
+        config.auto_start_gateway = false;
+        config.tour_dir = None;
+        (dir, DesktopApp::new(config))
+    }
+
+    #[test]
+    fn navigation_search_and_settings_state_machine_cover_required_rounds() {
+        let (_dir, mut app) = isolated_app();
+        let _ = app.open_window_task();
+        assert!(app.ui_state().is_some());
+        for round in 0..5 {
+            for view in View::ALL {
+                let ui = app.ui.as_mut().expect("ui");
+                ui.activate(view);
+                assert_eq!(ui.view, view);
+                assert!(!ui.settings_open);
+            }
+            for tab in SettingsTab::ALL {
+                let ui = app.ui.as_mut().expect("ui");
+                ui.open_settings(tab);
+                assert!(ui.settings_open);
+                assert_eq!(ui.settings_tab, tab);
+            }
+            assert!(round < 5);
+        }
+        let ui = app.ui.as_mut().expect("ui");
+        ui.activate(View::Providers);
+        ui.search = "claude".to_string();
+        let providers = ui.filtered_providers();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "anthropic");
+        ui.search = "no-such-model".to_string();
+        assert!(ui.filtered_providers().is_empty());
+        ui.activate(View::Groups);
+        ui.search = "priority".to_string();
+        assert_eq!(ui.filtered_groups().len(), 1);
+        ui.search = "no-such-group".to_string();
+        assert!(ui.filtered_groups().is_empty());
+    }
+
+    #[test]
+    fn close_takes_ui_clears_icon_cache_and_runs_drop() {
+        let (_dir, mut app) = isolated_app();
+        let _ = app.open_window_task();
+        let ui = app.ui_state().expect("open ui");
+        assert!(!ui.icons.is_empty(), "view icon must be loaded lazily");
+        let loaded_before = ui.icons.len();
+        let report = app.close_ui();
+        assert!(report.had_ui);
+        assert!(report.had_window);
+        assert_eq!(report.icons_before, loaded_before);
+        assert_eq!(report.icons_after, 0);
+        assert!(report.ui_dropped);
+        assert!(app.ui_state().is_none());
+        assert!(app.last_close().ui_dropped);
+        assert!(app.last_drop_signal.is_dropped());
+    }
+
+    #[test]
+    fn settings_round_trip_updates_live_state_and_keeps_unknown_fields() {
+        let (dir, mut app) = isolated_app();
+        let _ = app.open_window_task();
+        app.ui
+            .as_mut()
+            .expect("ui")
+            .save_appearance(ThemePreference::Dark, "en", true)
+            .expect("save appearance");
+        assert_eq!(
+            app.ui.as_ref().unwrap().snapshot.settings.theme,
+            ThemePreference::Dark
+        );
+        assert_eq!(
+            app.ui
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .settings
+                .effective_language,
+            Language::En
+        );
+        assert!(app.ui.as_ref().unwrap().snapshot.settings.colorblind);
+        let stored = load_settings(&dir.path().join("settings.json")).expect("reload");
+        assert_eq!(stored.theme.as_deref(), Some("dark"));
+        assert_eq!(stored.lang.as_deref(), Some("en"));
+        assert_eq!(stored.colorblind, Some(true));
+        assert_eq!(stored.extra["unknownField"], 42);
+    }
+
+    #[test]
+    fn provider_editor_operation_persists_and_closes_cleanly() {
+        let (dir, mut app) = isolated_app();
+        let _ = app.open_window_task();
+        let _ = app.update(Message::AddProvider);
+        let _ = app.update(Message::ProviderIdChanged("local-test".to_string()));
+        let _ = app.update(Message::ProviderNameChanged("Local Test".to_string()));
+        let _ = app.update(Message::ProviderBaseUrlChanged(
+            "http://127.0.0.1:18424/v1".to_string(),
+        ));
+        let _ = app.update(Message::ProviderModelsChanged("m1, m2".to_string()));
+        let _ = app.update(Message::ProviderKeyChanged(SecretText(
+            "synthetic-new-key".to_string(),
+        )));
+        let debug = format!("{:?}", app.ui_state().unwrap().editor.as_ref());
+        assert!(!debug.contains("synthetic-new-key"));
+        let _ = app.update(Message::SaveProviderDraft);
+        assert!(app.ui_state().unwrap().editor.is_none());
+        let providers =
+            magpie_core::load_providers(&dir.path().join("providers.json")).expect("providers");
+        let added = providers
+            .providers
+            .unwrap()
+            .into_iter()
+            .find(|provider| provider.id.as_deref() == Some("local-test"))
+            .expect("added provider");
+        assert_eq!(added.key.as_deref(), Some("synthetic-new-key"));
+        assert_eq!(added.models.as_deref().unwrap(), ["m1", "m2"]);
+        assert!(!format!("{:?}", app.ui_state().unwrap().snapshot).contains("synthetic-new-key"));
+    }
+
+    #[test]
+    fn occupied_port_sets_field_error_and_does_not_save_settings() {
+        let (dir, mut app) = isolated_app();
+        let _ = app.open_window_task();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("occupied listener");
+        let port = listener.local_addr().expect("addr").port();
+        let _ = app.update(Message::PortChanged(port.to_string()));
+        let _ = app.update(Message::SavePort);
+        let ui = app.ui_state().expect("ui");
+        assert!(
+            ui.port_error
+                .as_deref()
+                .is_some_and(|error| error.contains("already in use"))
+        );
+        assert_eq!(ui.snapshot.settings.port, 13425);
+        let stored = load_settings(&dir.path().join("settings.json")).expect("settings");
+        assert_eq!(stored.port, Some(13425));
+    }
+
+    #[test]
+    fn short_path_never_slices_inside_utf8() {
+        let path = "/tmp/隔离目录/这是一个很长的测试路径/abcdefghijklmnopqrstuvwxyz";
+        let shortened = short_path(path);
+        assert!(shortened.starts_with('…'));
+        assert!(shortened.chars().count() <= 30);
+    }
+}

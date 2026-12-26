@@ -15,6 +15,7 @@ http = { workspace = true }
 magpie-core = { path = "../magpie-core" }
 magpie-plugin-bun = { path = "../magpie-plugin-bun" }
 magpie-plugin-js = { path = "../magpie-plugin-js" }
+magpie-storage = { path = "../magpie-storage" }
 moka = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
