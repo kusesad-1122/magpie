@@ -84,7 +84,9 @@ jobs:
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$base"
           fi
-          changed="$(git diff --name-only "$base"...HEAD -- '*.go')"
+          # Compare tree snapshots directly: the baseline fetch is shallow, so
+          # a three-dot merge-base diff is unavailable on the CI runner.
+          changed="$(git diff --name-only "$base" HEAD -- '*.go')"
           if [ -n "$changed" ]; then
             echo "error: Go baseline was modified:" >&2
             echo "$changed" >&2
