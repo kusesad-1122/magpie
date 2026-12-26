@@ -1,9 +1,9 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 4（TUI/Web/Agent/Sync/macOS 生命周期 + GUI 真实数据接线；本地门禁与隔离运行验收全绿，待提交后跑 CI）**
+> 最后更新：2026-12-26 · 当前阶段：**Phase 4（TUI/Web/Agent/Sync/macOS 生命周期 + GUI 真实数据接线；CI run `51922774726` success）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
-## Phase 4 交付清单（施工中 / 本地验收全绿，待提交后 CI）
+## Phase 4 交付清单（CI run `51922774726` success，commit `24725ae8d`）
 
 - [x] `magpie-tui`：`ratatui 0.30` + `crossterm 0.29`、5 屏状态机、快捷键、搜索、`termsafe` 净化、非 TTY 拒绝
 - [x] `magpie-web`：`axum` + `rust-embed` 入口资产、settings/providers/groups/plugins/usage/artifacts API、local key 与 caller key 鉴权、Origin/Host 防护、signin/share/browserext 静态页
@@ -14,7 +14,11 @@
 - [x] `magpie-gui`：6 视图真实数据接线 + Phase 3 收尾（顶栏设置去重、SVG 图标着色、Connect `http://` 前缀、`text_size` 缩放、`uilang` 中文化）
 - [x] 本地门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（29 suites / 235 passed / 0 failed）
 - [x] 隔离运行验收：release 二进制 13.52 MiB；tray `top MEM` 11M、GUI 35M、Web idle 1808K；零 WebKit；VRAM delta 0；10 张 1180x760 截图
-- [ ] 提交后 CI run 与 Artifact 校验（详见 `PHASE4_FULL_STACK_REPORT.md`）
+- [x] CI run [`51922774726`](https://github.com/kusesad-1122/magpie/actions/runs/51922774726)（commit `24725ae8d`）：**success**（`gate + package (macos-26-intel x86_64)` 16 步全绿）
+- [x] Artifact `MagpieRS-x86_64`：13,931,780 bytes，digest `sha256:3ebcd52689970134083595f8bae93298fae478f36821fcfcbf3048edf254efcf`；`shasum -a 256 -c SHA256SUMS` 两项 OK：
+  - `MagpieRS-x86_64.tar.gz`：`2fbda190a668bdd378d9df6057eb2b7a016bb18b6a930d768b292112ef6fb068`
+  - `MagpieRS-x86_64.dmg`：`138263b5bba834b12b033559c965363aa1e062f27891c62af80860bb8db47b27`
+- [x] Artifact 校验：`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O 64-bit x86_64、原始二进制 `14,305,392` bytes（`13.64 MiB`）、`magpie-rs version` 报 `phase: 4`
 
 ## Phase 0 交付清单
 
@@ -174,6 +178,7 @@
 | Phase 3 首推（门禁修复前） | `28a7932b57f7f6aeb958fefc3a54a315ff2fc7e7` | ❌ 失败：浅克隆 `git diff ...HEAD` 无 merge-base；前 8 步通过 | https://github.com/kusesad-1122/magpie/actions/runs/51896449009 | 未上传 Artifact |
 | Phase 3 绿灯 | `44a1711dbecc3854c3c876043d4e5312a0031799` | ✅ success（23m18s） | https://github.com/kusesad-1122/magpie/actions/runs/51897333215 | Artifact 11,735,192 bytes，digest `sha256:001d09293bb123b68c38e75d55cb9e19b49924c3f95c00eab9605d189dfe2e42`；tar `84ed61d9a2b8a880906d19c0fe8aa3ecbfe2f12c7d426ca3c934fa8c95970820`；dmg `8be20a966d0fe4ea081d591e0a1d62060e7f89dd0701ce989719f57ee746c6b9` |
 | Phase 3 最终 HEAD 绿灯 | `70ad72b42375d0d73a88c14bd10762e8178fc20b` | ✅ success（12m29s） | https://github.com/kusesad-1122/magpie/actions/runs/51899877920 | Artifact 11,733,066 bytes，digest `sha256:68cdd683d619c89935a8d4e2b7f75734a24ba5faccd91c7cb252f4d4dee67cab`；tar `ad171ba6ed576f8175705d222ec7a98ec07e81612a72a19414618eeecfb32b39`；dmg `3b3db1a2b2875f21cab14035a0c5ab9a3d73398795e39d058e0313436cfef903`（`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK） |
+| Phase 4 全栈绿灯 | `24725ae8d` | ✅ success（21m28s） | https://github.com/kusesad-1122/magpie/actions/runs/51922774726 | Artifact 13,931,780 bytes，digest `sha256:3ebcd52689970134083595f8bae93298fae478f36821fcfcbf3048edf254efcf`；tar `2fbda190a668bdd378d9df6057eb2b7a016bb18b6a930d768b292112ef6fb068`；dmg `138263b5bba834b12b033559c965363aa1e062f27891c62af80860bb8db47b27`（`shasum -c` 两项 OK、`codesign` OK、`phase: 4`） |
 
 > 首次 CI 实测：`macos-15-intel` 排队 12 分钟未分配 runner、`macos-latest`（macOS 26 Arm64）排队 11 分钟未分配 runner；同仓库 `ubuntu-latest` 探针即时完成，排除工作流本身问题。切换 `macos-26-intel`（GitHub 标准 x86_64 runner）后即时调度；runner 预装 Rust/Cargo 1.100.1、Clippy 0.1.100、Rustfmt，已移除 `dtolnay/rust-toolchain` 下载步骤。Artifact 校验：`shasum -a 256 -c SHA256SUMS` 通过、`codesign --verify --deep --strict` 通过、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement = true`、Mach-O 64-bit x86_64、二进制 `2.2 MiB`。
 

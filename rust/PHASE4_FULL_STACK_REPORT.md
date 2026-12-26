@@ -2,6 +2,7 @@
 
 > 日期：2026-12-26 · 分支：`feat/rust-rewrite` · 施工基线：`70ad72b42375d0d73a88c14bd10762e8178fc20b`（Phase 3 最终 HEAD，CI run `51899877920` success，12m29s）
 > 范围：TUI、Web UI/API、Agent/Sessions/Masking/Library/Artifacts、WebDAV/S3/GitHub 同步、macOS 生命周期、网关脱敏与 SQLite 落盘、GUI 六视图真实数据接线与 Phase 3 收尾。
+> 实现 commit：`24725ae8d`；CI run [`51922774726`](https://github.com/kusesad-1122/magpie/actions/runs/51922774726)：**completed / success**（16 步全绿）；Artifact `MagpieRS-x86_64` digest `sha256:3ebcd52689970134083595f8bae93298fae478f36821fcfcbf3048edf254efcf`。
 > 隔离红线：仅使用 `/tmp/phase4-test/config`、`/tmp/phase4-test/home-bun-cache` 与端口 `13425` / `13426`；未触碰 Go 源码、`/Applications/magpie.app`、真实配置目录、真实云凭据与现役端口 `3425`。
 
 ## 1. 交付概览
@@ -52,7 +53,19 @@ cargo tree -e features -p magpie-gui --manifest-path rust/Cargo.toml --locked | 
 
 `light_providers.png`、`light_gateway.png`、`light_usage.png`、`light_masking.png`、`light_settings.png`、`dark_providers.png`、`dark_gateway.png`、`dark_usage.png`、`dark_masking.png`、`dark_settings.png`（均 `1180x760`；`tour.log` 记录每张像素尺寸）。
 
-## 4. 已知边界与后续
+## 4. CI 与 Artifact 核验
+
+- Run [`51922774726`](https://github.com/kusesad-1122/magpie/actions/runs/51922774726)（commit `24725ae8d`）：`gate + package (macos-26-intel x86_64)` **success**，16 步全绿（Secret scan / Format / Clippy / Safety lints / Tests / Go baseline / Docs / Verify repo / Build release / Package / Verify artifacts / Upload）。
+- Artifact `MagpieRS-x86_64`：**13,931,780 bytes**，GitHub digest `sha256:3ebcd52689970134083595f8bae93298fae478f36821fcfcbf3048edf254efcf`。
+- 下载至 `/tmp/phase4-final-artifact-51922774726/` 复核：
+  - `shasum -a 256 -c SHA256SUMS`：两项 OK
+  - `MagpieRS-x86_64.tar.gz`：`2fbda190a668bdd378d9df6057eb2b7a016bb18b6a930d768b292112ef6fb068`
+  - `MagpieRS-x86_64.dmg`：`138263b5bba834b12b033559c965363aa1e062f27891c62af80860bb8db47b27`
+  - `codesign --verify --deep --strict MagpieRS.app/Contents/MacOS/magpie-rs`：OK
+  - `CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、`Mach-O 64-bit executable x86_64`
+  - 原始二进制 **14,305,392 bytes（13.64 MiB）**；`magpie-rs version` 报 `phase: 4 (iced tiny-skia desktop, ratatui TUI, embedded web API, sync)`
+
+## 5. 已知边界与后续
 
 - 长尾客户端（agy/air/aionui 等）、坚果云/Google Drive/OneDrive 厂商特例、Bubble Tea 全部二级弹窗、在线自更新与卸载执行、图片打码与本地语义分类模型按 `PARITY_MATRIX.md` 保持 `PARTIAL(P4)` / `TODO(P4)`，不触碰现役 App 与真实凭据。
-- 本轮尚未提交 commit（按工作约定不自动 commit/push），CI 全绿 run 与 Artifact 校验将在提交后回填。
+- 实现已提交并推送 `24725ae8d`，CI 与 Artifact 核验完成；文档回填另起一个 docs commit。
