@@ -14,7 +14,7 @@
 | Phase 3 | `70ad72b42` | `51899877920` | success |
 | Phase 4 实现 | `24725ae8d` | `51922774726` | success（Artifact `sha256:3ebcd52689970134083595f8bae93298fae478f36821fcfcbf3048edf254efcf`） |
 | Phase 4 文档 | `c4ec02934` / `5b6c466b6` | `51925718801` / `51927784746` | success |
-| Phase 5 | 待提交 | 待回填 | — |
+| Phase 5 | `680bccea6` | `51935275623` | **success**（13m30s，16 步全绿；Artifact `MagpieRS-x86_64` 13,936,478 bytes，digest `sha256:9dd8e21bc0162683fdf5e5f86d234744e75bea969c7da848a4a59ff1d2aca83c`；tar `58a837330bfdf5d115cd08398a915b5dbc8eab985617f377eb33cb1fb8584451`；dmg `3c70f260f22e56a6adea7dc04b9a97efd60c609b7e08c9c6fd6e0936bc7de58e`；`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、raw 14,309,520 bytes / 13.65 MiB、`phase: 5`） |
 
 ## 2. 主脑截图审查微瑕修复
 
