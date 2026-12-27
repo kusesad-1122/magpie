@@ -10,9 +10,11 @@ pub mod desktop_backend;
 pub mod fonts;
 pub mod icons;
 pub mod omarchy;
+pub mod page_scan;
 pub mod pixel_align;
 pub mod ramuse;
 pub mod uilang;
+pub mod widgets;
 
 pub use design_tokens::{
     DesignTokens, FONT_SIZES, MONO_FONT_STACK, RADII, SHADOW_LEVELS, SPACING, SYSTEM_FONT_STACK,

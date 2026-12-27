@@ -143,6 +143,24 @@ pub struct SettingsView {
     pub retry_count: Option<i64>,
     /// Retry codes from settings.
     pub retry_codes: Option<String>,
+    /// Automatic routing-group creation preference.
+    pub group_auto: bool,
+    /// Routing-group naming mode in agent lists (`off` / `custom` / `on`).
+    pub group_names: String,
+    /// Move rate-limited accounts to the end (`groupSink`).
+    pub group_sink: bool,
+    /// First-token patience seconds (`groupFirstToken`, 0 = wait).
+    pub group_first_token: i64,
+    /// Busy-member patience seconds (`groupPatience`, 0 = off).
+    pub group_patience: i64,
+    /// Plugin registry mirror switch (stored in the lossless extra map).
+    pub plugin_mirror: bool,
+    /// Whether routing savings are shown (`!noSavings`).
+    pub savings_shown: bool,
+    /// UI font family preference (`system` when unset).
+    pub ui_font: String,
+    /// Code font family preference (`mono` when unset).
+    pub code_font: String,
 }
 
 impl SettingsView {
@@ -184,6 +202,36 @@ impl SettingsView {
             gateway_mode: settings.gateway_mode.clone(),
             retry_count: settings.retry_count,
             retry_codes: settings.retry_codes.clone(),
+            group_auto: settings
+                .extra
+                .get("autoGroups")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            group_names: settings
+                .extra
+                .get("groupNames")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("off")
+                .to_string(),
+            group_sink: settings.group_sink.unwrap_or(false),
+            group_first_token: settings.group_first_token.unwrap_or(0),
+            group_patience: settings.group_patience.unwrap_or(0),
+            plugin_mirror: settings
+                .extra
+                .get("pluginMirror")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            savings_shown: !settings.no_savings.unwrap_or(false),
+            ui_font: settings
+                .ui_font
+                .as_ref()
+                .and_then(|face| face.name.clone().or_else(|| face.family.clone()))
+                .unwrap_or_else(|| "system".to_string()),
+            code_font: settings
+                .code_font
+                .as_ref()
+                .and_then(|face| face.name.clone().or_else(|| face.family.clone()))
+                .unwrap_or_else(|| "mono".to_string()),
         }
     }
 }
@@ -205,6 +253,10 @@ pub struct ProviderRow {
     pub active: bool,
     /// Whether the row came from a plugin.
     pub plugin: bool,
+    /// Upstream host shown under the provider name (`api.openai.com`).
+    pub host: String,
+    /// Masked key preview; the raw secret never enters the UI state.
+    pub key_masked: String,
 }
 
 /// Redacted routing-group row.
@@ -546,6 +598,15 @@ impl Default for SettingsView {
             gateway_mode: None,
             retry_count: None,
             retry_codes: None,
+            group_auto: true,
+            group_names: "off".to_string(),
+            group_sink: false,
+            group_first_token: 0,
+            group_patience: 0,
+            plugin_mirror: false,
+            savings_shown: true,
+            ui_font: "system".to_string(),
+            code_font: "mono".to_string(),
         }
     }
 }
@@ -558,6 +619,7 @@ impl DataSnapshot {
             self.settings.colorblind,
             system_is_dark,
         )
+        .with_accent(&self.settings.accent)
         .with_increased_contrast(self.settings.contrast == "more")
     }
 }
@@ -595,6 +657,8 @@ pub fn load_data_snapshot(
                     protocols: vec!["plugin".to_string()],
                     active: true,
                     plugin: true,
+                    host: "plugin".to_string(),
+                    key_masked: String::new(),
                 });
             }
         }
@@ -691,6 +755,8 @@ fn provider_rows(config: &ProvidersConfig) -> (Vec<ProviderRow>, Vec<GroupRow>) 
                 protocols,
                 active: !provider.is_off() && !provider.hidden.unwrap_or(false),
                 plugin: false,
+                host: provider_host(provider),
+                key_masked: masked_key(provider.key.as_deref()),
             }
         })
         .collect();
@@ -711,6 +777,39 @@ fn provider_rows(config: &ProvidersConfig) -> (Vec<ProviderRow>, Vec<GroupRow>) 
         })
         .collect();
     (providers, groups)
+}
+
+fn provider_host(provider: &Provider) -> String {
+    let raw = provider
+        .base_api
+        .as_deref()
+        .or(provider.chat.as_deref())
+        .or(provider.responses.as_deref())
+        .or(provider.anthropic.as_deref())
+        .or(provider.gemini.as_deref())
+        .unwrap_or("");
+    let without_scheme = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    let host = without_scheme.split('/').next().unwrap_or(without_scheme);
+    host.split('@').next_back().unwrap_or(host).to_string()
+}
+
+fn masked_key(key: Option<&str>) -> String {
+    let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
+        return String::new();
+    };
+    let tail: String = key
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if key.starts_with("sk-") {
+        format!("sk-…{tail}")
+    } else {
+        format!("…{tail}")
+    }
 }
 
 fn library_counts(library: &LibraryConfig) -> BTreeMap<String, usize> {
@@ -1116,6 +1215,7 @@ pub fn set_masking_flag(
     persist_settings(config_dir, system_locale, |settings| match flag {
         "secrets" => settings.redact = Some(enabled),
         "personal" => settings.redact_personal = Some(enabled),
+        "off" => settings.masking_off = Some(enabled),
         _ => {}
     })
 }
@@ -1525,6 +1625,14 @@ pub fn announced_gateway(config_dir: &Path) -> Option<magpie_core::GatewayFile> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_host_and_mask_are_safe() {
+        let masked = masked_key(Some("sk-abcdefgh1234"));
+        assert!(masked.starts_with("sk-…"));
+        assert!(!masked.contains("abcdefgh"));
+        assert_eq!(masked_key(None), "");
+    }
     use std::fs;
 
     #[test]

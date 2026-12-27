@@ -223,6 +223,26 @@ pub struct SemanticPalette {
 }
 
 impl SemanticPalette {
+    /// Apply an explicit upstream accent swatch (hex) over the theme default.
+    /// Only the built-in swatches are accepted so the palette keeps `'static`
+    /// token strings.
+    pub fn with_accent(mut self, accent: &str) -> Self {
+        let (plain, soft) = match accent.to_ascii_lowercase().as_str() {
+            "#4f46e5" => ("#4f46e5", "#eef2ff"),
+            "#0ea5e9" => ("#0ea5e9", "#e0f2fe"),
+            "#10b981" => ("#10b981", "#d1fae5"),
+            "#f59e0b" => ("#f59e0b", "#fef3c7"),
+            "#ef4444" => ("#ef4444", "#fee2e2"),
+            "#ec4899" => ("#ec4899", "#fce7f3"),
+            "#8b5cf6" => ("#8b5cf6", "#ede9fe"),
+            "#64748b" => ("#64748b", "#f1f5f9"),
+            _ => return self,
+        };
+        self.accent = plain;
+        self.accent_soft = soft;
+        self
+    }
+
     /// Strengthen foreground and border contrast without changing the base
     /// Light/Dark hue family. The default palette remains byte-for-byte the
     /// upstream token set.

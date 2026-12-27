@@ -1,7 +1,19 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-26 · 当前阶段：**Phase 6 UI 1:1 像素复刻整改完成（CI run `51966911812` success；现役切换待用户明确批准）**
+> 最后更新：2026-12-27 · 当前阶段：**Phase 7 全 13 页内容与控件 1:1 复刻完成（本地门禁与像素/泄漏校验全绿，待提交后 CI 回填；现役切换待用户明确批准）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
+
+## Phase 7 交付清单（本地门禁全绿，待提交后 CI 回填）
+
+- [x] 原版参考图（零 JS 错误）：`.tmp/capture_refs7.py` 修复 `gateway` 的 `p.agents is not iterable`（每 provider 补 `agents:[]`）、`state.profiles/gatewayHeld`、`settings.builtins.on`、`gateway.calls/keys`、`/api/library` 数组、`boot.js`/`wails/runtime.js` stub；`scratch/phase7_ref/` 26 张 1180×760；`hydration_report.json` 26/26 零 JS 错误；Settings 9 tab 参考图 + `settings_tabs_report.json` 9/9 零 JS 错误
+- [x] 基础控件库 `widgets.rs`：真 `toggle_switch`、`segmented_control`、8 圆点 `accent_palette`、`dropdown_pill`、`chevron_row`、带放大镜 `search_input_pill`；`page_scan.rs`（`scan_mock_pages` 无头扫描）；`setting_choices` 改造为分段控件并被各页复用
+- [x] 外壳修正：折叠图标移至 `#bird` 左侧；顶栏右侧改为刷新+搜索（Settings 显示查找设置、Library 显示资源库文件夹/备份）；三级面包屑；Library/Usage/Plugins `.nav-sub` 图标子导航 + Settings 展开
+- [x] 13 页正文重建（`desktop/pages.rs`，旧页面函数已删）：Agents / Sessions / Library / Artifacts / Providers / Routing / Groups / Gateway / Usage / Masking / Plugins / Skydive / Settings 9 tab
+- [x] 真实持久化接线：accent（with_accent 生效）、autoGroups/groupNames(extra)、groupSink/groupFirstToken/groupPatience、pluginMirror(extra)、noSavings、uiFont/codeFont、masking_off；ProviderRow host/key_masked 不泄露原密钥
+- [x] 像素校准（`scratch/check_ui_align7.py` → `scratch/phase7_check.txt`）：`RESULT: ALL PASS`；26 张对比图 `scratch/phase7_compare/`；Light/Dark 19/19 导航带 ≤1.02px；DeepSeek logo 自身居中 ≤0.79px；中文模式英文泄漏扫描 0；13 页自检矩阵
+- [x] 本地门禁：`secret-scan` 143 files / 0 findings、`fmt`、`clippy -D warnings`、`cargo test --workspace --locked`（29 suites / 243 passed / 0 failed）、无 `wgpu`、零自有 `unsafe`、非测试 `.unwrap()` 0、Go 基线 0 改动、文档重生成一致
+- [x] 隔离内存：托盘 `top MEM 11M` / footprint `11 MB`、GUI `top MEM 33M` / footprint `33 MB` / `ps RSS ≈71.4 MiB`、Web 1724K / 1696 KB、VRAM delta 0、WebKit 0、release 二进制 14,270,976 bytes（13.61 MiB），端口 13425/13426 释放
+- [ ] CI run 与 Artifact 校验（提交后回填本节与 CI 表）
 
 ## Phase 6 交付清单（CI run `51966911812` success，commit `a61c11141`）
 

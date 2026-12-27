@@ -1,0 +1,462 @@
+//! Upstream 1:1 control library shared by every MagpieRS page.
+//!
+//! Each control mirrors the markup and CSS of `internal/gui/assets`:
+//! sliding toggle switch, segmented control track/thumb, eight-dot accent
+//! palette, rounded select pills, disclosure rows, and the magnifier search
+//! pill. Pages reuse these helpers instead of recreating one-off controls.
+
+use iced::widget::{button, column, container, pick_list, row, space, svg, text, text_input};
+use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Vector};
+
+use crate::design_tokens::SemanticPalette;
+
+fn color(hex: &str) -> Color {
+    let hex = hex.trim_start_matches('#');
+    if hex.len() != 6 {
+        return Color::BLACK;
+    }
+    let parse = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
+    match (parse(0..2), parse(2..4), parse(4..6)) {
+        (Some(r), Some(g), Some(b)) => {
+            Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+        }
+        _ => Color::BLACK,
+    }
+}
+
+fn alpha(color: Color, alpha: f32) -> Color {
+    Color { a: alpha, ..color }
+}
+
+/// Upstream's built-in accent choices (eight circular dots).
+pub const ACCENT_SWATCHES: [&str; 8] = [
+    "#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#ec4899", "#8b5cf6", "#64748b",
+];
+
+pub(crate) const SEARCH_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4 14 14"/></svg>"##;
+
+/// Upstream-modeled sliding toggle: pill track with a white knob that
+/// travels to the trailing edge when enabled. Clicking emits `on_toggle`.
+pub fn toggle_switch<'a, M>(enabled: bool, on_toggle: M, palette: SemanticPalette) -> Element<'a, M>
+where
+    M: Clone + 'a,
+{
+    let knob = container(
+        space::horizontal()
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0)),
+    )
+    .width(Length::Fixed(16.0))
+    .height(Length::Fixed(16.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(Color::WHITE)),
+        border: Border {
+            color: alpha(Color::BLACK, 0.12),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow {
+            color: alpha(Color::BLACK, 0.18),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 2.0,
+        },
+        ..container::Style::default()
+    });
+    let track_fill = if enabled {
+        color(palette.mark)
+    } else {
+        color(palette.line)
+    };
+    let track_edge = if enabled {
+        color(palette.mark)
+    } else {
+        color(palette.line_2)
+    };
+    let track = container(knob)
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(20.0))
+        .padding(Padding::from([2.0, 2.0]))
+        .align_x(if enabled {
+            Alignment::End
+        } else {
+            Alignment::Start
+        })
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(track_fill)),
+            border: Border {
+                color: track_edge,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        });
+    button(track)
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(20.0))
+        .padding(0)
+        .on_press(on_toggle)
+        .style(|_, _| button::Style {
+            background: None,
+            border: Border::default(),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// Eight-dot accent palette with a selection ring around the active swatch.
+pub fn accent_palette(
+    colors: &[&str; 8],
+    selected: &str,
+    on_pick: impl Fn(&str) -> crate::desktop::Message + 'static,
+    palette: SemanticPalette,
+) -> Element<'static, crate::desktop::Message> {
+    let mut row_builder = row![].spacing(8).align_y(Alignment::Center);
+    for swatch in colors.iter().copied() {
+        let is_selected = swatch.eq_ignore_ascii_case(selected);
+        let swatch_color = color(swatch);
+        let dot = container(
+            container(
+                space::horizontal()
+                    .width(Length::Fixed(14.0))
+                    .height(Length::Fixed(14.0)),
+            )
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(14.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(swatch_color)),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }),
+        )
+        .width(Length::Fixed(22.0))
+        .height(Length::Fixed(22.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            border: Border {
+                color: if is_selected {
+                    color(palette.fg)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if is_selected { 2.0 } else { 0.0 },
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        });
+        let message = on_pick(swatch);
+        row_builder = row_builder.push(
+            button(dot)
+                .padding(0)
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .on_press(message)
+                .style(|_, _| button::Style {
+                    background: None,
+                    border: Border::default(),
+                    ..button::Style::default()
+                }),
+        );
+    }
+    row_builder.into()
+}
+
+/// Rounded select pill that expands its option list when clicked and reports
+/// the chosen index through `on_select`.
+pub fn dropdown_pill<'a>(
+    palette: SemanticPalette,
+    options: &[String],
+    selected: Option<usize>,
+    on_select: impl Fn(usize) -> crate::desktop::Message + 'a,
+) -> Element<'a, crate::desktop::Message> {
+    let labels: Vec<String> = options.to_vec();
+    let selected_label = selected
+        .and_then(|index| options.get(index))
+        .cloned()
+        .or_else(|| options.first().cloned());
+    let lookup = labels.clone();
+    pick_list(labels, selected_label, move |value: String| {
+        let index = lookup
+            .iter()
+            .position(|option| *option == value)
+            .unwrap_or(0);
+        on_select(index)
+    })
+    .width(Length::Shrink)
+    .text_size(12.5)
+    .padding(Padding::from([6.0, 11.0]))
+    .style(move |_, _| pick_list::Style {
+        text_color: color(palette.fg),
+        placeholder_color: color(palette.muted),
+        handle_color: color(palette.muted),
+        background: Background::Color(color(palette.card)),
+        border: Border {
+            color: color(palette.line),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+    })
+    .into()
+}
+
+/// Disclosure / chevron row used by collapsed provider groups and folded
+/// advanced sections. `open` chooses the trailing chevron direction.
+pub fn chevron_row<'a>(
+    label: impl Into<String>,
+    hint: Option<String>,
+    message: Option<crate::desktop::Message>,
+    open: bool,
+    palette: SemanticPalette,
+) -> Element<'a, crate::desktop::Message> {
+    let label = label.into();
+    let mut line = row![
+        text(label)
+            .size(12.5)
+            .line_height(1.2)
+            .color(color(palette.fg_2)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if let Some(hint) = hint {
+        line = line.push(text(hint).size(11.5).color(color(palette.muted)));
+    }
+    line = line.push(
+        text(if open { "▾" } else { "›" })
+            .size(12.0)
+            .color(color(palette.muted)),
+    );
+    button(line)
+        .width(Length::Fill)
+        .padding(Padding::from([7.0, 8.0]))
+        .on_press_maybe(message)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: if hovered {
+                    Some(Background::Color(color(palette.pill)))
+                } else {
+                    None
+                },
+                text_color: color(palette.fg_2),
+                border: Border {
+                    radius: 7.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        })
+        .into()
+}
+
+/// Pill search input with the leading magnifier SVG from upstream.
+pub fn search_input_pill<'a>(
+    placeholder: &str,
+    value: &str,
+    on_input: impl Fn(String) -> crate::desktop::Message + 'a,
+    palette: SemanticPalette,
+) -> Element<'a, crate::desktop::Message> {
+    let icon = svg::Svg::new(svg::Handle::from_memory(SEARCH_ICON))
+        .width(14.0)
+        .height(14.0)
+        .style(move |_, _| svg::Style {
+            color: Some(color(palette.muted)),
+        });
+    let field = text_input(placeholder, value)
+        .on_input(on_input)
+        .padding(Padding::from([0.0, 0.0]))
+        .size(12.5)
+        .width(Length::Fill)
+        .style(move |_, _| text_input::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            icon: color(palette.muted),
+            placeholder: color(palette.muted),
+            value: color(palette.fg),
+            selection: color(palette.accent_soft),
+        });
+    container(
+        row![icon, field]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding(Padding::from([5.0, 10.0])),
+    )
+    .width(Length::Fixed(240.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(color(palette.card))),
+        border: Border {
+            color: color(palette.line),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// A segmented control track: mutually exclusive labels with a lifted thumb
+/// for the active option.
+pub fn segmented_control<'a>(
+    options: &[String],
+    active: Option<usize>,
+    on_select: impl Fn(usize) -> crate::desktop::Message + 'a,
+    palette: SemanticPalette,
+) -> Element<'a, crate::desktop::Message> {
+    let mut segments = row![].spacing(2).align_y(Alignment::Center);
+    for (index, option) in options.iter().enumerate() {
+        let selected = active == Some(index);
+        let label = text(option.clone())
+            .size(12.0)
+            .line_height(1.15)
+            .color(color(if selected { palette.fg } else { palette.muted }));
+        let segment = button(container(label).padding(Padding::from([4.0, 10.0])))
+            .padding(0)
+            .on_press(on_select(index))
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: if selected {
+                        Some(Background::Color(color(palette.seg_thumb)))
+                    } else if hovered {
+                        Some(Background::Color(color(palette.pill)))
+                    } else {
+                        None
+                    },
+                    text_color: color(if selected { palette.fg } else { palette.muted }),
+                    border: Border {
+                        color: if selected {
+                            color(palette.line)
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: if selected { 1.0 } else { 0.0 },
+                        radius: 6.0.into(),
+                    },
+                    shadow: if selected {
+                        Shadow {
+                            color: alpha(Color::BLACK, 0.08),
+                            offset: Vector::new(0.0, 1.0),
+                            blur_radius: 1.5,
+                        }
+                    } else {
+                        Shadow::default()
+                    },
+                    ..button::Style::default()
+                }
+            });
+        segments = segments.push(segment);
+    }
+    container(segments)
+        .padding(2)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color(palette.seg_track))),
+            border: Border {
+                color: color(palette.line_2),
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A section title + subtitle row used above settings and page blocks.
+pub fn setting_row<'a>(
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    control: Element<'a, crate::desktop::Message>,
+    palette: SemanticPalette,
+) -> Element<'a, crate::desktop::Message> {
+    let subtitle = subtitle.into();
+    let mut who = column![
+        text(title.into())
+            .size(13.0)
+            .line_height(1.2)
+            .color(color(palette.fg)),
+    ]
+    .spacing(2);
+    if !subtitle.is_empty() {
+        who = who.push(
+            text(subtitle)
+                .size(11.5)
+                .line_height(1.3)
+                .color(color(palette.muted)),
+        );
+    }
+    container(
+        row![
+            container(who).width(Length::Fill),
+            container(control).width(Length::Shrink),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([8.0, 2.0]))
+    .into()
+}
+
+/// Small status dot used for provider health and gateway state.
+pub fn status_dot<'a>(color_hex: &'static str, size: f32) -> Element<'a, crate::desktop::Message> {
+    container(
+        container(
+            space::horizontal()
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size)),
+        )
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color(color_hex))),
+            border: Border {
+                radius: 999.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        }),
+    )
+    .width(Length::Fixed(size + 2.0))
+    .height(Length::Fixed(size + 2.0))
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Chapter text helper reused for page section labels.
+pub fn section_caption<'a>(
+    label: impl Into<String>,
+    palette: SemanticPalette,
+) -> Element<'a, crate::desktop::Message> {
+    text(label.into())
+        .size(11.0)
+        .line_height(1.4)
+        .font(Font {
+            weight: iced::font::Weight::Semibold,
+            ..Font::DEFAULT
+        })
+        .color(color(palette.muted))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_swatches_cover_eight_unique_colours() {
+        let mut seen = std::collections::BTreeSet::new();
+        for swatch in ACCENT_SWATCHES {
+            assert!(seen.insert(swatch));
+        }
+        assert_eq!(seen.len(), 8);
+    }
+
+    #[test]
+    fn color_parser_handles_upstream_hex_values() {
+        assert_eq!(super::color("#ffffff"), Color::WHITE);
+        assert_eq!(super::color("nope"), Color::BLACK);
+    }
+}

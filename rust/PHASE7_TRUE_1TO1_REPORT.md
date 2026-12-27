@@ -1,0 +1,101 @@
+# Phase 7 全 13 页内容与控件级 1:1 复刻报告
+
+> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · 基线：`80f9a7479e22f5c77e3cb1096dc31b2cf52e5a12`
+> 范围：严格对照只读的 `internal/gui/assets/`（`index.html` / `app.css` / `app.js` 及其页面插件），逐页重建 `MagpieRS` 13 个页面的正文区块、工具栏、控件形态与文案；未修改任何 `*.go`、`internal/gui/assets/`、现役 App、真实配置、`3425` 或 `.breezell/`。
+
+## 1. 原版参考图修复与零 JS 错误（Step 1）
+
+- 脚本：`.tmp/capture_refs7.py`（CDP + `websockets`，静态服务 `/tmp/phase7-site`，纯合成 `fetch` mock；`127.0.0.1:8766`，不连 3425）。
+- 修掉的 mock 缺陷：
+  - `api/providers` 的每个 provider 增加 `agents: []`，修复 `gateway` 页 `p.agents is not iterable`（`app.js:9835` 的 `p.agents.filter`）；
+  - `state.profiles = []`、`state.gatewayHeld = null` 补全 `renderProfiles` / `held()` 所需字段；
+  - `settings.builtins` 改用真实 `{ id, on: true, schema: null, config: {} }` 结构，否则 `applyFeatures` 把所有功能页当作关闭、`show('gateway')` 被重定向回 `agents`；
+  - `gateway.calls` / `gateway.keys`、`/api/library` 的 `agents/servers/skills/hooks/env/...` 数组补全；
+  - 静态服务补写 `boot.js`（`window.bootPrefs = { lang:'zh', theme, textSize:100, skydive:true, featuresOff:[] }`）与 `wails/runtime.js`，消除两个 404；
+  - 视图切换改为直接调用 `show(view)`，避免早于导航事件绑定时的点击丢失；每轮使用全新 Chrome user-data-dir 防止旧 `localStorage` 污染。
+- 硬门禁（`scratch/phase7_check.txt` `[2]`）：`scratch/phase7_ref/hydration_report.json` 中 **26/26** 页面 `js_errors=[]`、`forbidden_text=[]`（无 `此页面已停止工作` / `is not iterable` / `TypeError` / `ReferenceError` / `Cannot read`）。
+- Settings 其余 tab：`.tmp/capture_settings_tabs7.py` 逐个点击 `#setTab-*` 采集 9 个 tab 到 `scratch/phase7_ref/settings_light_{general,usage,network,models,privacy,otel,sync,plugins,about}.png`，`settings_tabs_report.json` 记录 **9/9** 零 JS 错误。
+- 参考图：`scratch/phase7_ref/` 共 26 张 `1180×760`（Light/Dark × 13 视图）+ 9 张 Settings tab + 两份报告。
+- 对齐状态用的合成测试数据（`/tmp/phase7-config`，隔离目录）：4 个供应商（OpenAI/Anthropic/DeepSeek 开启 + GitHub Models 关闭，键为合成值）、路由组为空、会话/用量/Artifacts/MCP 为空，与参考图 mock 状态一致。
+
+## 2. 基础控件库 `widgets.rs` 与 `page_scan.rs`（Step 2）
+
+- `rust/crates/magpie-gui/src/widgets.rs`：
+  - `toggle_switch<'a, M>(enabled, on_toggle, palette)`：药丸轨道 + 白色球形滑块（启用时滑块到右侧，轨道取 `palette.mark` 石墨色，停用取 `palette.line`）；全站设置/供应商/路由组/脱敏/插件共用；
+  - `segmented_control(...)` 与 `accent_palette(&[&str;8], selected, on_pick, palette)`：`--seg-track` + `--seg-thumb` 轨道滑块；8 圆点强调色盘 + 选中环；
+  - `dropdown_pill(palette, options, selected, on_select)`：`pick_list` 封装的胶囊下拉；`chevron_row`、`search_input_pill`（嵌入放大镜 SVG）、`setting_row`、`status_dot`、`section_caption`。
+  - 单测：8 色唯一样例、hex 解析。
+- `rust/crates/magpie-gui/src/page_scan.rs`：`scan_mock_pages(dir: &Path) -> Vec<PageErrorReport>`，用无头 Chrome `--enable-logging=stderr --dump-dom` 逐页加载目录下 mock HTML 并收集运行时/控制台错误；单测覆盖错误分类。
+- 外壳修正（`desktop.rs`）：
+  - 折叠图标移入侧边栏顶部 `.side-top`，位于 `#bird` 左侧（`toggle` SVG → bird → magpie）；
+  - 顶栏右侧去掉设置齿轮，改为 `刷新` + `搜索`（放大镜）；Settings 打开时顶部显示「查找设置」搜索药丸；Library 视图顶栏追加「资源库文件夹」「备份」；
+  - 三级面包屑：`我的数据 / 资源库 / MCP 服务器`、`观测 / 用量 / 概览`、`扩展 / 插件 / 发现`、`Agent / 本机`、`设置 / 常规`；
+  - `.nav-sub` 子导航：Library（指令/记忆/MCP 服务器/技能）、Usage（概览/请求/会话/上下文）、Plugins（内置/发现/已安装）在对应视图展开，带缩进竖线、图标与激活态卡片；Settings 仍在底部 `.side-foot` 上方展开 9 tab；
+  - 展开项在激活时显示 `⌃`，其余不显示（对齐原版）；Skydive 按参考图可见。
+
+## 3. 13 页内容与控件重建（Step 3）
+
+- 新页面模块：`rust/crates/magpie-gui/src/desktop/pages.rs`（父模块 `desktop.rs` 中的旧页面函数已全部删除，避免双实现）。
+- 逐页结果（完整自检矩阵见 `scratch/phase7_check.txt` `[5]`）：
+
+| 页面 | 已复刻区块/控件 |
+|---|---|
+| Agent | `快速上手 已完成 X/2` 卡片（右上 × 关闭、三步：添加模型来源 + 主按钮「添加供应商」、接入 agent + 绿勾、设置路由（可选））；Agent 行（图标/绿点/说明/`详情 ›`/真开关）；`显示其余 N 个 ⌃` + `管理`；`方案` + `＋ 保存当前` |
+| 会话 | `搜索会话` + 排序/回收站/`设置 ›` 工具行；居中空态「还没有会话」及说明；有数据按目录列表 |
+| 资源库 | 顶栏 `资源库文件夹`/`备份`；MCP 页签 `MCP 路由 | 资源库中 | 发现`；`MCP 路由` 卡（说明 + 真开关）+ 分隔线 + `MCP 调用 ›`；其余页签中文空态/真实数据 |
+| Artifacts | `导入分享链接`/`分享服务器`；空态卡「还没有 Artifact」+ 说明 + 3 个示例提示芯片；列表态版本徽章/预览/导出 |
+| 供应商 | 右对齐工具条 `查找供应商` + `选择` + `账号已打码` + `＋ 添加供应商`；活跃行：品牌 SVG + 名称 + `host · N 个模型` + 状态点 + 打码密钥 + 真 `toggle_switch` + `›` 内联编辑；停用折叠行 `已关闭的供应商 N ›` 展开为同高行 |
+| 路由 | `路由 ▾ · 实时 · 网关正在做的决定` + `设置 ›` + `账号 已打码`；无请求时简洁提示卡；有轨迹按中文行展示 |
+| 路由组 | `路由组市场`/`导入`/`智能创建`/`＋ 新建组`；空态原版中文；设置卡：自动创建开关、`不参与自动成组` + 下拉、`Agent 列表里的名称` 三段、`被限流时` 两段、`迟迟不出字` 四段、`成员全都忙` 四段、`高级 ›` 折叠 |
+| 网关 | 网关状态卡（运行中 / 模型数 / 局域网共享 `本机|局域网` 分段 / 重启网关 / 聊天页面 / 密钥说明）；`接入` 卡（地址、`API 密钥 magpie`、模型列表 + `复制全部 ID`）；`最近调用` 卡 |
+| 用量 | 子导航 4 项；工具条 `今天|24 小时|7 天|30 天|全部|自定义` 分段 + 刷新 + `5 秒 ▾`；空态原版文案；有数据时中文统计卡/趋势/最近请求 |
+| 脱敏 | `没让厂商看到的` 卡（计数、`设置 › 隐私与安全`、`关闭脱敏` 开关按钮）；`脱敏原理演示` 卡（`0:27 ›`）；`按请求|按值|● 实时` + `查找脱敏过的词` + `全部 0` + 空态 + 底部「记录只存在这台电脑上，保留 30 天，不含原值」 |
+| 插件 | 三级面包屑 + 子导航；`国内镜像` 真开关 + `搜索插件和 npm...`；`全部 0` + `来源 全部 ▾` + `排序 最热 ▾`；`已有想装的？` 输入框 + `安装`；安全提示 + `编写插件 ↗`；已安装列表 |
+| Skydive | 功能说明卡、权限卡（屏幕录制/辅助功能/麦克风）、用法卡 + `高级` |
+| 设置 | 9 tab；`常规` 12 行精确顺序（外观 / 增加对比度 / 强调色 8 点 / 背景图片 / 色盲模式 / 减弱动态效果 / 加载时的喜鹊 / 智能路由已省 / 文字大小 / 界面字体 + `Aa 0123 · 中文` / 代码字体 + 预览 / 语言）；`配置目录/网关端口/内存/系统字体` 均在 `关于`；其余 8 tab 全中文真实摘要 |
+
+## 4. 真实持久化接线
+
+- `SettingsView` / `persist_settings` 新增接线：`accent`（经 `SemanticPalette::with_accent` 生效并回显选中环）、`autoGroups` / `groupNames`（无损 `extra` 映射）、`groupSink`、`groupFirstToken`、`groupPatience`、`pluginMirror`（`extra`）、`noSavings`、`uiFont` / `codeFont`、`masking_off`（脱敏总开关 `set_masking_flag("off")`）。
+- 既有状态机继续持久化：主题、语言、对比度、色盲、减弱动态、文字大小、托盘行为、Dock、局域网、网关端口、供应商启用/编辑/新增（密钥只显示打码值；`ProviderRow` 新增 `host`/`key_masked`，原始密钥不进入 UI 状态）、路由组启用/编辑、脱敏 secrets/personal。
+- 未改变上游 `settings.json` 未知字段的无损往返（`extra` flatten 保留）。
+
+## 5. 验证证据（本地）
+
+- **像素校准**（`scratch/check_ui_align7.py` → `scratch/phase7_check.txt`）：`RESULT: ALL PASS`
+  - 26 张对比图 `scratch/phase7_compare/`（左原版/右 MagpieRS，各 1180×760）；
+  - Light/Dark 侧边栏 **19/19** 墨迹带 `|Δy| ≤ 1.5px`（最大 `+1.02 / +0.99 px`）；
+  - DeepSeek 彩色 Logo 自身居中：Light `Δx=-0.73 Δy=-0.67`，Dark `Δx=-0.79 Δy=-0.62`；
+  - 中文模式英文泄漏扫描：`desktop.rs` / `widgets.rs` / `desktop/pages.rs` 均 **0 开发者英文标签泄漏**（专有名词/模型 ID/URL/路径/内部事件键白名单）；
+  - 参考图 `hydration_report.json` 26/26 零 JS 错误；`settings_tabs_report.json` 9/9 零 JS 错误。
+- **代码门禁**：
+  - `secret-scan`：`scanned 143 files`，exit 0（0 findings）
+  - `cargo fmt --all --check`：exit 0
+  - `cargo clippy --workspace --all-targets --locked -- -D warnings`：exit 0
+  - `cargo test --workspace --locked`：29 suites / **243 passed / 0 failed**
+  - `wgpu` 空、零自有 `unsafe`、`src/` 非测试 `.unwrap()` 0、`*.go` 相对上游基线 0 改动、`internal/gui/assets/` 0 改动
+  - `PARITY_MATRIX.md` 与 `DESIGN_TOKENS.md` 按 CI 命令重生成 `diff` 一致
+- **隔离内存实测**（`.tmp/phase7_mem.py`，配置 `/tmp/phase7-config`，端口 13425/13426，结束后确认端口释放）：
+  - 托盘空闲：`top MEM 11M` / footprint `11 MB`（门槛 ≤15）、WebKit 子进程 0；
+  - GUI 打开：`top MEM 33M` / footprint `33 MB`（门槛 ≤80）、`ps RSS ≈71.4 MiB`、WebKit 0、VRAM delta 0；
+  - Web：`top MEM 1724K` / footprint 1696 KB；
+  - Release 二进制：`14,270,976 bytes`（13.61 MiB，门槛 ≤30 MiB）。
+
+## 6. 诚实差异
+
+- 参考图中的 Settings 其余 8 tab、原版折线图/演示动画、完整多 API 代码片段与弹窗级编辑面板未逐帧复刻；部分页面以中文摘要卡/静态说明卡呈现等价信息。
+- Skydive 在无头 Chrome 参考中回退为「这个窗口需要在 magpie 的 Mac 应用里使用」，Rust 原生桌面显示完整中文权限卡（按任务书要求）。
+- 原版 iced 无 CSS 级动画：滑动开关为即时状态切换（无缓动动画帧）；图表为按日条形而非折线；强调色 ring 选中态在 `常规` 页生效，但图表 series 等未逐一重着色。
+- 参考 mock 与 Rust 合成数据均处于同等空态或同等有数据态；真实后端未接的次要按钮保留 1:1 外观但不执行动作（如复制全部 ID、聊天页面、背景图片选择）。
+- 侧边栏子导航图标使用等价字形（⌘ 环境无上游 icon 字体），非逐像素同字形。
+
+## 7. 交付物
+
+- `scratch/phase7_ref/`：26 张 1180×760 参考图 + 9 张 Settings tab 参考图 + `hydration_report.json` + `settings_tabs_report.json`
+- `scratch/phase7_shots/`：26 张 1180×760 MagpieRS 截图
+- `scratch/phase7_compare/`：26 张左/右并排对比图
+- `scratch/phase7_check.txt`：零 JS 错误、零英文泄漏、导航与头像居中、13 页自检矩阵
+- `.tmp/capture_refs7.py`、`.tmp/capture_settings_tabs7.py`、`.tmp/phase7_mem.py`、`scratch/check_ui_align7.py`
+- `rust/crates/magpie-gui/src/widgets.rs`、`page_scan.rs`、`desktop/pages.rs`
+- `rust/PHASE7_TRUE_1TO1_REPORT.md`（本文件）、`rust/STATUS.md`、`scratch/handoff_phase7.md`
+- CI run / Artifact 校验结果见 `rust/STATUS.md` 回填行。
