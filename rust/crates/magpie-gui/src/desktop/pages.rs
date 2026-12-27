@@ -1890,101 +1890,13 @@ pub(super) fn settings_page<'a>(
 ) -> Element<'a, Message> {
     match ui.settings_tab {
         SettingsTab::General => settings_general(ui, palette),
-        SettingsTab::Allowances => settings_info(
-            "额度",
-            &[
-                ("菜单栏额度", "在菜单栏和快捷面板里显示每个账号的剩余额度。"),
-                ("货币", "额度与费用按所选货币显示。"),
-                ("提醒渠道", "额度不足或恢复时通过通知提醒。"),
-            ],
-            palette,
-        ),
+        SettingsTab::Allowances => settings_allowances(ui, palette),
         SettingsTab::Network => settings_network(ui, palette),
-        SettingsTab::Models => settings_info(
-            "模型",
-            &[
-                (
-                    "供应商来源",
-                    &format!(
-                        "已配置 {} 个 · 已启用 {} 个",
-                        ui.snapshot.providers.len(),
-                        ui.snapshot.providers.iter().filter(|p| p.active).count()
-                    ),
-                ),
-                ("路由组", &ui.snapshot.groups.len().to_string()),
-                (
-                    "重试策略",
-                    &format!(
-                        "最多重试 {} 次 · 状态码 {}",
-                        ui.snapshot.settings.retry_count.unwrap_or(3),
-                        ui.snapshot
-                            .settings
-                            .retry_codes
-                            .as_deref()
-                            .unwrap_or("429,5xx")
-                    ),
-                ),
-            ],
-            palette,
-        ),
-        SettingsTab::Privacy => settings_info(
-            "隐私与安全",
-            &[
-                (
-                    "脱敏",
-                    if ui.snapshot.masking.masking_off {
-                        "已关闭：请求会原样发给供应商。"
-                    } else {
-                        "已开启：密钥、密码与个人信息在离开本机前脱敏。"
-                    },
-                ),
-                (
-                    "网络与共享",
-                    if ui.snapshot.settings.lan {
-                        "局域网里的设备可以访问网关。"
-                    } else {
-                        "只在本机回环地址上监听。"
-                    },
-                ),
-                (
-                    "凭据",
-                    "密钥只保存在本机配置文件里，界面只显示打码后的预览。",
-                ),
-            ],
-            palette,
-        ),
-        SettingsTab::Observability => settings_info(
-            "可观测性",
-            &[
-                ("当前网关", "实时显示网关状态、路由决定与最近调用。"),
-                ("用量导出", "可以把用量记录导出为 CSV 文件。"),
-            ],
-            palette,
-        ),
-        SettingsTab::Sync => settings_info(
-            "同步与备份",
-            &[
-                ("后端", "支持 WebDAV、S3 与 GitHub 同步。"),
-                ("本地配置", &ui.snapshot.config_dir.clone()),
-            ],
-            palette,
-        ),
-        SettingsTab::Plugins => settings_info(
-            "插件",
-            &[
-                ("已安装包", &ui.snapshot.plugins.len().to_string()),
-                ("动态供应商", &ui.snapshot.dynamic_providers.to_string()),
-                (
-                    "插件宿主",
-                    if ui.snapshot.gateway.host_running {
-                        "运行中"
-                    } else {
-                        "按需启动"
-                    },
-                ),
-            ],
-            palette,
-        ),
+        SettingsTab::Models => settings_models(ui, palette),
+        SettingsTab::Privacy => settings_privacy(ui, palette),
+        SettingsTab::Observability => settings_observability(ui, palette),
+        SettingsTab::Sync => settings_sync(ui, palette),
+        SettingsTab::Plugins => settings_plugins(ui, palette),
         SettingsTab::About => settings_about(ui, palette),
     }
 }
@@ -2016,12 +1928,7 @@ fn settings_general<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Ele
         .iter()
         .position(|s| *s == settings.text_size)
         .or(Some(2));
-    let font_options = vec!["系统默认".to_string()];
-    let selected_accent = if settings.accent.is_empty() {
-        palette.accent
-    } else {
-        settings.accent.as_str()
-    };
+    let selected_accent = settings.accent.as_str();
 
     let mut rows = column![].spacing(0);
     rows = push_row(
@@ -2071,12 +1978,32 @@ fn settings_general<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Ele
             accent_palette(
                 &ACCENT_SWATCHES,
                 selected_accent,
-                |swatch| Message::AccentChosen(swatch.to_string()),
+                |swatch| if swatch.is_empty() {
+                    Message::AccentCustomToggle
+                } else {
+                    Message::AccentChosen(swatch.to_string())
+                },
                 palette,
             ),
         ]
         .align_y(Alignment::Center),
     );
+    if ui.accent_custom_open {
+        rows = push_row(
+            rows,
+            row![
+                text_input("自定义色值，如 #0ea5e9", &ui.accent_draft)
+                    .on_input(Message::AccentDraftChanged)
+                    .padding(Padding::from([6.0, 10.0]))
+                    .size(12.0)
+                    .width(Length::Fixed(200.0))
+                    .style(text_input_style(palette)),
+                primary_button("应用", Message::AccentApplyCustom, palette),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
     rows = rows.push(divider_row(palette));
 
     rows = push_row(
@@ -2172,24 +2099,60 @@ fn settings_general<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Ele
     );
     rows = rows.push(divider_row(palette));
 
-    // UI font row with preview.
+    // UI font row with live preview.
+    let ui_font_values = [
+        "system",
+        "SF Pro Text",
+        "PingFang SC",
+        "Helvetica Neue",
+        "Arial",
+    ];
+    let ui_font_labels: Vec<String> = [
+        "系统默认",
+        "SF Pro Text",
+        "PingFang SC",
+        "Helvetica Neue",
+        "Arial",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let ui_font_active = ui_font_values
+        .iter()
+        .position(|value| *value == settings.ui_font.as_str())
+        .or(Some(0));
     rows = push_row(
         rows,
         row![
             column![
                 setting_label_row("界面字体", palette),
-                text("无法读取已安装字体")
-                    .size(10.5)
-                    .color(color(palette.red)),
+                text(if settings.ui_font == "system" {
+                    "系统默认界面字体".to_string()
+                } else {
+                    settings.ui_font.clone()
+                })
+                .size(10.5)
+                .color(color(palette.muted)),
             ]
             .spacing(1),
             space::horizontal(),
             column![
                 row![
-                    dropdown_pill(palette, &font_options, Some(0), |_| Message::UiFontChosen(
-                        "system".to_string()
-                    )),
-                    secondary_button("系统默认", None, false, palette),
+                    dropdown_pill(palette, &ui_font_labels, ui_font_active, move |index| {
+                        Message::UiFontChosen(
+                            ui_font_values
+                                .get(index)
+                                .copied()
+                                .unwrap_or("system")
+                                .to_string(),
+                        )
+                    }),
+                    secondary_button(
+                        "系统默认",
+                        Some(Message::UiFontChosen("system".to_string())),
+                        settings.ui_font == "system",
+                        palette,
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -2201,27 +2164,48 @@ fn settings_general<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Ele
     );
     rows = rows.push(divider_row(palette));
 
-    // Code font row with preview.
+    // Code font row with live preview.
+    let code_font_values = ["mono", "SF Mono", "Menlo", "Monaco", "Courier New"];
+    let code_font_labels: Vec<String> = ["系统默认", "SF Mono", "Menlo", "Monaco", "Courier New"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let code_font_active = code_font_values
+        .iter()
+        .position(|value| *value == settings.code_font.as_str())
+        .or(Some(0));
     rows = push_row(
         rows,
         row![
             column![
                 setting_label_row("代码字体", palette),
-                text("无法读取已安装字体")
-                    .size(10.5)
-                    .color(color(palette.red)),
+                text(if settings.code_font == "mono" {
+                    "系统默认代码字体".to_string()
+                } else {
+                    settings.code_font.clone()
+                })
+                .size(10.5)
+                .color(color(palette.muted)),
             ]
             .spacing(1),
             space::horizontal(),
             column![
                 row![
-                    dropdown_pill(
+                    dropdown_pill(palette, &code_font_labels, code_font_active, move |index| {
+                        Message::CodeFontChosen(
+                            code_font_values
+                                .get(index)
+                                .copied()
+                                .unwrap_or("mono")
+                                .to_string(),
+                        )
+                    }),
+                    secondary_button(
+                        "系统默认",
+                        Some(Message::CodeFontChosen("mono".to_string())),
+                        settings.code_font == "mono",
                         palette,
-                        &font_options,
-                        Some(0),
-                        |_| Message::CodeFontChosen("mono".to_string())
                     ),
-                    secondary_button("系统默认", None, false, palette),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -2330,75 +2314,544 @@ fn settings_general<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Ele
     .into()
 }
 
+fn toggle_setting_row<'a>(
+    title: &'a str,
+    detail: &'a str,
+    enabled: bool,
+    message: Message,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    row![
+        column![
+            text(title)
+                .size(12.5)
+                .line_height(1.2)
+                .color(color(palette.fg)),
+            text(detail)
+                .size(11.0)
+                .line_height(1.3)
+                .color(color(palette.muted)),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        crate::widgets::toggle_switch(enabled, message, palette),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn settings_allowances<'a>(
+    ui: &'a DesktopUiState,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let settings = &ui.snapshot.settings;
+    let mut rows = column![].spacing(0);
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "菜单栏显示额度",
+            "在菜单栏 magpie 图标旁并排显示所选订阅的额度，或今天、最近 7 天的 token 数和费用，每隔几分钟刷新",
+            settings.menu_bar_quota,
+            Message::MenuBarQuotaToggled(!settings.menu_bar_quota),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "菜单栏金额",
+            "magpie 请求的花费，显示在菜单栏和提示中的 token 数旁；关闭则只显示 token 数",
+            settings.menu_bar_cost,
+            Message::MenuBarCostToggled(!settings.menu_bar_cost),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        segmented_row(
+            "额度显示",
+            "每个周期显示已用额度或剩余额度，用量页、面板和菜单栏一致",
+            vec!["已用", "剩余"],
+            Some(usize::from(settings.quota_left)),
+            vec![
+                Message::QuotaDisplayChosen(false),
+                Message::QuotaDisplayChosen(true),
+            ],
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        segmented_row(
+            "额度刷新",
+            "仅手动：打开或刷新用量页、卡片上的刷新，以及 magpie quota 或 accounts 才会读取；在那之前，路由、菜单栏和提醒都按上次读到的额度。",
+            vec!["自动", "仅手动"],
+            Some(usize::from(settings.quota_reads == "manual")),
+            vec![
+                Message::QuotaRefreshChosen("auto".to_string()),
+                Message::QuotaRefreshChosen("manual".to_string()),
+            ],
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        segmented_row(
+            "货币",
+            "用量页、托盘面板、TUI 和命令行的费用按此币种显示；厂商余额保持其原币种，不换算",
+            vec!["$ 美元", "¥ 人民币"],
+            Some(usize::from(settings.currency == "CNY")),
+            vec![
+                Message::CurrencyChosen("USD".to_string()),
+                Message::CurrencyChosen("CNY".to_string()),
+            ],
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        segmented_row(
+            "一天从几点开始",
+            "",
+            vec!["0:00", "1:00", "2:00", "3:00", "4:00", "5:00", "6:00"],
+            Some(settings.day_start.clamp(0, 6) as usize),
+            (0..=6).map(Message::DayStartChosen).collect(),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        segmented_row(
+            "数字单位",
+            "用量页和面板上较大的 token 数、请求数用什么单位缩写",
+            vec!["英文（K / M / B）", "中文（万 / 亿）"],
+            Some(usize::from(settings.chinese_units)),
+            vec![Message::UnitsChosen(false), Message::UnitsChosen(true)],
+            palette,
+        ),
+    );
+    card_section(rows, palette)
+}
+
 fn settings_network<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Message> {
     let settings = &ui.snapshot.settings;
-    let port_valid = ui
-        .port_draft
-        .trim()
-        .parse::<u16>()
-        .is_ok_and(|port| port >= 1024);
     let mut rows = column![].spacing(0);
-    rows = rows.push(
-        container(
-            row![
-                column![
-                    text("网关端口").size(12.5).color(color(palette.fg)),
-                    text(format!(
-                        "http://127.0.0.1:{} · 范围 1024–65535",
-                        settings.port
-                    ))
-                    .size(11.0)
-                    .color(color(palette.muted)),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                text_input("13425", &ui.port_draft)
-                    .on_input(Message::PortChanged)
-                    .padding(Padding::from([7.0, 10.0]))
+    rows = push_row(
+        rows,
+        row![
+            column![
+                text("网关端口")
                     .size(12.5)
-                    .width(Length::Fixed(130.0))
-                    .style(text_input_style(palette)),
-                primary_button("保存", Message::SavePort, palette),
+                    .line_height(1.2)
+                    .color(color(palette.fg)),
+                text(format!(
+                    "这里只设端口（1024 到 65535）；当前 http://127.0.0.1:{}",
+                    settings.port
+                ))
+                .size(11.0)
+                .color(color(palette.muted)),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding(Padding::from([9.0, 2.0])),
+            .spacing(2)
+            .width(Length::Fill),
+            text_input("13425", &ui.port_draft)
+                .on_input(Message::PortChanged)
+                .padding(Padding::from([7.0, 10.0]))
+                .size(12.5)
+                .width(Length::Fixed(130.0))
+                .style(text_input_style(palette)),
+            primary_button("应用", Message::SavePort, palette),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
     );
     if let Some(error) = ui.port_error.as_ref() {
         rows = rows.push(text(error.clone()).size(11.5).color(color(palette.red)));
-    } else if !port_valid {
-        rows = rows.push(
-            text("请输入 1024 到 65535 之间的整数。")
-                .size(11.5)
-                .color(color(palette.red)),
-        );
     }
     rows = rows.push(divider_row(palette));
-    rows = rows.push(
-        row![
-            setting_label_row("局域网共享", palette),
-            space::horizontal(),
-            toggle_switch(settings.lan, Message::LanToggled(!settings.lan), palette),
-        ]
-        .align_y(Alignment::Center)
-        .padding(Padding::from([9.0, 2.0])),
+    rows = push_row(
+        rows,
+        segmented_row(
+            "不带供应商的模型 ID",
+            "网关的模型列表还会以模型自己的 ID 列出每个模型，供从其他代理迁来的应用使用。选“仅此”则用它取代带供应商的 ID",
+            vec!["关闭", "开启", "仅此"],
+            Some(match settings.bare_model_ids.as_str() {
+                "only" => 2,
+                "both" => 1,
+                _ => 0,
+            }),
+            vec![
+                Message::BareModelIdsChosen("off".to_string()),
+                Message::BareModelIdsChosen("both".to_string()),
+                Message::BareModelIdsChosen("only".to_string()),
+            ],
+            palette,
+        ),
     );
     rows = rows.push(divider_row(palette));
-    rows = rows.push(
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "局域网共享",
+            "打开后，局域网里的设备可以通过网关地址访问",
+            settings.lan,
+            Message::LanToggled(!settings.lan),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "HTTPS",
+            "为网关启用 HTTPS 监听",
+            settings.https,
+            Message::HttpsToggled(!settings.https),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "双向 TLS",
+            "要求客户端出示受信任的证书",
+            settings.mtls,
+            Message::MtlsToggled(!settings.mtls),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
         row![
             column![
                 text("配置目录").size(12.5).color(color(palette.fg)),
                 text(ui.snapshot.config_dir.clone())
-                    .size(11.5)
+                    .size(11.0)
                     .color(color(palette.muted)),
             ]
             .spacing(2)
             .width(Length::Fill),
             badge("已隔离", palette.green, palette.green_soft, palette),
         ]
-        .align_y(Alignment::Center)
-        .padding(Padding::from([9.0, 2.0])),
+        .align_y(Alignment::Center),
+    );
+    card_section(rows, palette)
+}
+
+fn settings_models<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Message> {
+    let settings = &ui.snapshot.settings;
+    let mut rows = column![].spacing(0);
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "纯名称",
+            "模型名称只写模型自己的名字，不带供应商前缀",
+            settings.plain_names,
+            Message::PlainNamesToggled(!settings.plain_names),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "自有模型也使用纯名称",
+            "自己添加的模型同样只显示模型自己的名字",
+            settings.plain_own_names,
+            Message::PlainOwnNamesToggled(!settings.plain_own_names),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "名称链接",
+            "在模型名称旁显示可点击的供应商链接",
+            settings.name_links,
+            Message::NameLinksToggled(!settings.name_links),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        row![
+            column![
+                text("供应商来源").size(12.5).color(color(palette.fg)),
+                text(format!(
+                    "已配置 {} 个 · 已启用 {} 个 · 路由组 {} 个",
+                    ui.snapshot.providers.len(),
+                    ui.snapshot
+                        .providers
+                        .iter()
+                        .filter(|provider| provider.active)
+                        .count(),
+                    ui.snapshot.groups.len()
+                ))
+                .size(11.0)
+                .color(color(palette.muted)),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            text(format!("最多重试 {} 次", settings.retry_count.unwrap_or(3)))
+                .size(11.0)
+                .color(color(palette.muted)),
+        ]
+        .align_y(Alignment::Center),
+    );
+    card_section(rows, palette)
+}
+
+fn settings_privacy<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Message> {
+    let settings = &ui.snapshot.settings;
+    let masking = &ui.snapshot.masking;
+    let mut rows = column![].spacing(0);
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "脱敏",
+            "密钥、密码与个人信息在离开本机前脱敏，回复到本机后再换回原样",
+            !masking.masking_off,
+            Message::MaskingFlagToggled("off", !masking.masking_off),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "密钥与密码",
+            "API 密钥、访问令牌和密码会被脱敏",
+            masking.secrets,
+            Message::MaskingFlagToggled("secrets", !masking.secrets),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "个人信息",
+            "邮箱、手机号、姓名等，除非在这里另设，都会脱敏",
+            masking.personal,
+            Message::MaskingFlagToggled("personal", !masking.personal),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "显示请求内容",
+            "最近请求的内容显示在路由和网关页面，仅保存在内存中。关闭后，magpie 一点也不保留",
+            !settings.hide_request_text,
+            Message::HideRequestTextToggled(!settings.hide_request_text),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "关闭所有 Agent 的遥测",
+            "优先于每个 Agent 自己的遥测开关，之后接入的 Agent 也一样",
+            settings.agent_telemetry_off,
+            Message::AgentTelemetryOffToggled(!settings.agent_telemetry_off),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "账号打码",
+            "所有页面上的邮箱、账号名，以及你给供应商写的名称和地址，都会被模糊处理，方便截图分享",
+            settings.hide_names,
+            Message::HideNamesToggled(!settings.hide_names),
+            palette,
+        ),
+    );
+    card_section(rows, palette)
+}
+
+fn settings_observability<'a>(
+    ui: &'a DesktopUiState,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let settings = &ui.snapshot.settings;
+    let mut rows = column![].spacing(0);
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "OTLP 导出",
+            "向采集服务发送链路数据；账号凭据留在本机",
+            settings.otel_export,
+            Message::OtelExportToggled(!settings.otel_export),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "导出指标",
+            "同时发送耗时和 Token 直方图；仅接收链路的服务请保持关闭",
+            settings.otel_metrics,
+            Message::OtelMetricsToggled(!settings.otel_metrics),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "追踪代理对话",
+            "读取本机各 Agent 的会话文件，包括未经 magpie 的调用",
+            settings.otel_agent_sessions,
+            Message::OtelAgentSessionsToggled(!settings.otel_agent_sessions),
+            palette,
+        ),
+    );
+    card_section(rows, palette)
+}
+
+fn settings_sync<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Message> {
+    let settings = &ui.snapshot.settings;
+    let keep_values = ["7", "30", "90"];
+    let mut rows = column![].spacing(0);
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "启动时同步",
+            "打开 magpie 后自动与已配置的同步后端对齐",
+            settings.sync_on_start,
+            Message::SyncOnStartToggled(!settings.sync_on_start),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "加密备份",
+            "导出的备份使用口令加密后再保存",
+            settings.sync_encrypt,
+            Message::SyncEncryptToggled(!settings.sync_encrypt),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        segmented_row(
+            "备份保留",
+            "旧备份保留的天数",
+            vec!["7 天", "30 天", "90 天"],
+            keep_values
+                .iter()
+                .position(|value| *value == settings.backup_keep.as_str())
+                .or(Some(1)),
+            keep_values
+                .iter()
+                .map(|value| Message::BackupKeepChosen((*value).to_string()))
+                .collect(),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        row![
+            column![
+                text("本地配置").size(12.5).color(color(palette.fg)),
+                text(ui.snapshot.config_dir.clone())
+                    .size(11.0)
+                    .color(color(palette.muted)),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ],
+    );
+    card_section(rows, palette)
+}
+
+fn settings_plugins<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Message> {
+    let settings = &ui.snapshot.settings;
+    let channel_values = ["beta", "daily", "stable"];
+    let mut rows = column![].spacing(0);
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "国内镜像",
+            "插件、npm 与更新优先使用国内镜像",
+            settings.china_mirror,
+            Message::ChinaMirrorToggled(!settings.china_mirror),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        toggle_setting_row(
+            "自动检查更新",
+            "关闭后不自动检查 magpie 的新版本",
+            !settings.no_auto_update,
+            Message::NoAutoUpdateToggled(!settings.no_auto_update),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        segmented_row(
+            "更新渠道",
+            "选择接收的版本渠道",
+            vec!["尝鲜版", "每日版", "稳定版"],
+            channel_values
+                .iter()
+                .position(|value| *value == settings.update_channel.as_str())
+                .or(Some(2)),
+            channel_values
+                .iter()
+                .map(|value| Message::UpdateChannelChosen((*value).to_string()))
+                .collect(),
+            palette,
+        ),
+    );
+    rows = rows.push(divider_row(palette));
+    rows = push_row(
+        rows,
+        row![
+            column![
+                text("已安装包").size(12.5).color(color(palette.fg)),
+                text(format!(
+                    "{} 个插件 · {} 个动态供应商",
+                    ui.snapshot.plugins.len(),
+                    ui.snapshot.dynamic_providers
+                ))
+                .size(11.0)
+                .color(color(palette.muted)),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            text(if ui.snapshot.gateway.host_running {
+                "插件宿主运行中"
+            } else {
+                "插件宿主按需启动"
+            })
+            .size(11.0)
+            .color(color(palette.muted)),
+        ]
+        .align_y(Alignment::Center),
     );
     card_section(rows, palette)
 }
@@ -2516,33 +2969,4 @@ fn settings_about<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Eleme
     ]
     .width(Length::Fill)
     .into()
-}
-
-fn settings_info<'a>(
-    title: &'a str,
-    rows: &[(&'a str, &str)],
-    palette: SemanticPalette,
-) -> Element<'a, Message> {
-    let mut list = column![].spacing(0);
-    list = list.push(
-        container(text(title).size(13.5).color(color(palette.fg)))
-            .padding(Padding::from([6.0, 2.0])),
-    );
-    for (label, value) in rows {
-        list = list.push(divider_row(palette));
-        list = list.push(
-            row![
-                text((*label).to_string())
-                    .size(12.5)
-                    .color(color(palette.fg))
-                    .width(Length::Fill),
-                text(value.to_string())
-                    .size(11.5)
-                    .color(color(palette.muted)),
-            ]
-            .align_y(Alignment::Center)
-            .padding(Padding::from([9.0, 2.0])),
-        );
-    }
-    card_section(list, palette)
 }

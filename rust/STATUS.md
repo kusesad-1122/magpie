@@ -11,8 +11,8 @@
 - [x] 13 页正文重建（`desktop/pages.rs`，旧页面函数已删）：Agents / Sessions / Library / Artifacts / Providers / Routing / Groups / Gateway / Usage / Masking / Plugins / Skydive / Settings 9 tab
 - [x] 真实持久化接线：accent（with_accent 生效）、autoGroups/groupNames(extra)、groupSink/groupFirstToken/groupPatience、pluginMirror(extra)、noSavings、uiFont/codeFont、masking_off；ProviderRow host/key_masked 不泄露原密钥
 - [x] 像素校准（`scratch/check_ui_align7.py` → `scratch/phase7_check.txt`）：`RESULT: ALL PASS`；26 张对比图 `scratch/phase7_compare/`；Light/Dark 19/19 导航带 ≤1.02px；DeepSeek logo 自身居中 ≤0.79px；中文模式英文泄漏扫描 0；13 页自检矩阵
-- [x] 本地门禁：`secret-scan` 143 files / 0 findings、`fmt`、`clippy -D warnings`、`cargo test --workspace --locked`（29 suites / 243 passed / 0 failed）、无 `wgpu`、零自有 `unsafe`、非测试 `.unwrap()` 0、Go 基线 0 改动、文档重生成一致
-- [x] 隔离内存：托盘 `top MEM 11M` / footprint `11 MB`、GUI `top MEM 33M` / footprint `33 MB` / `ps RSS ≈71.4 MiB`、Web 1724K / 1696 KB、VRAM delta 0、WebKit 0、release 二进制 14,270,976 bytes（13.61 MiB），端口 13425/13426 释放
+- [x] 本地门禁：`secret-scan` 143 files / 0 findings、`fmt`、`clippy -D warnings`、`cargo test --workspace --locked`（29 suites / 244 passed / 0 failed）、无 `wgpu`、零自有 `unsafe`、非测试 `.unwrap()` 0、Go 基线 0 改动、文档重生成一致
+- [x] 隔离内存：托盘 `top MEM 11M` / footprint `11 MB`、GUI `top MEM 33M` / footprint `33 MB` / `ps RSS ≈71.3 MiB`、Web 1984K / 1956 KB、VRAM delta 0、WebKit 0、release 二进制 14,320,216 bytes（13.66 MiB），端口 13425/13426 释放
 - [ ] CI run 与 Artifact 校验（**平台阻塞**：推送 `9639b6301` 后 GitHub Actions 返回 HTTP 422 `Actions has been disabled for this repository`；Actions 页显示 fork 因 GitHub Actions 用量被停用，需维护者登录网页 Actions 页点击重新启用；本地同款打包校验通过，tar/dmg sha256 与 codesign 见报告第 6 节）
 
 ## Phase 6 交付清单（CI run `51966911812` success，commit `a61c11141`）

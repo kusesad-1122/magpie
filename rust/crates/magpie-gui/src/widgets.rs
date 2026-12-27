@@ -28,9 +28,11 @@ fn alpha(color: Color, alpha: f32) -> Color {
     Color { a: alpha, ..color }
 }
 
-/// Upstream's built-in accent choices (eight circular dots).
+/// Upstream's accent presets plus the custom-colour slot: Default's
+/// `#4f46e5`, `#2563eb` Blue, `#0d9488` Teal, `#16a34a` Green, `#ea580c`
+/// Orange, `#db2777` Pink, `#52525b` Graphite, then `""` for Own/Custom.
 pub const ACCENT_SWATCHES: [&str; 8] = [
-    "#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#ec4899", "#8b5cf6", "#64748b",
+    "#4f46e5", "#2563eb", "#0d9488", "#16a34a", "#ea580c", "#db2777", "#52525b", "",
 ];
 
 pub(crate) const SEARCH_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4 14 14"/></svg>"##;
@@ -112,10 +114,47 @@ pub fn accent_palette(
     palette: SemanticPalette,
 ) -> Element<'static, crate::desktop::Message> {
     let mut row_builder = row![].spacing(8).align_y(Alignment::Center);
-    for swatch in colors.iter().copied() {
-        let is_selected = swatch.eq_ignore_ascii_case(selected);
-        let swatch_color = color(swatch);
-        let dot = container(
+    let preset_selected = colors
+        .iter()
+        .filter(|swatch| !swatch.is_empty())
+        .any(|swatch| swatch.eq_ignore_ascii_case(selected));
+    for (index, swatch) in colors.iter().copied().enumerate() {
+        let is_custom_slot = swatch.is_empty();
+        let is_selected = if is_custom_slot {
+            !selected.is_empty() && !preset_selected
+        } else if index == 0 {
+            selected.is_empty() || swatch.eq_ignore_ascii_case(selected)
+        } else {
+            swatch.eq_ignore_ascii_case(selected)
+        };
+        let custom_filled = is_custom_slot && is_selected;
+        let swatch_color = if custom_filled {
+            color(selected)
+        } else {
+            color(swatch)
+        };
+        let inner: Element<'static, crate::desktop::Message> = if is_custom_slot && !custom_filled {
+            container(
+                text("+")
+                    .size(12.0)
+                    .line_height(1.0)
+                    .color(color(palette.muted)),
+            )
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(14.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color::TRANSPARENT)),
+                border: Border {
+                    color: color(palette.line),
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
+        } else {
             container(
                 space::horizontal()
                     .width(Length::Fixed(14.0))
@@ -130,24 +169,26 @@ pub fn accent_palette(
                     ..Border::default()
                 },
                 ..container::Style::default()
-            }),
-        )
-        .width(Length::Fixed(22.0))
-        .height(Length::Fixed(22.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            border: Border {
-                color: if is_selected {
-                    color(palette.fg)
-                } else {
-                    Color::TRANSPARENT
+            })
+            .into()
+        };
+        let dot = container(inner)
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: if is_selected {
+                        color(palette.fg)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if is_selected { 2.0 } else { 0.0 },
+                    radius: 999.0.into(),
                 },
-                width: if is_selected { 2.0 } else { 0.0 },
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        });
+                ..container::Style::default()
+            });
         let message = on_pick(swatch);
         row_builder = row_builder.push(
             button(dot)
@@ -446,12 +487,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accent_swatches_cover_eight_unique_colours() {
+    fn accent_swatches_cover_upstream_presets_and_custom_slot() {
         let mut seen = std::collections::BTreeSet::new();
-        for swatch in ACCENT_SWATCHES {
-            assert!(seen.insert(swatch));
+        for swatch in &ACCENT_SWATCHES[..7] {
+            assert!(seen.insert(*swatch));
         }
-        assert_eq!(seen.len(), 8);
+        assert_eq!(seen.len(), 7);
+        assert!(ACCENT_SWATCHES[0].eq_ignore_ascii_case("#4f46e5"));
+        assert!(ACCENT_SWATCHES[7].is_empty());
     }
 
     #[test]

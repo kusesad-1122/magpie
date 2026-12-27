@@ -52,11 +52,12 @@
 | 脱敏 | `没让厂商看到的` 卡（计数、`设置 › 隐私与安全`、`关闭脱敏` 开关按钮）；`脱敏原理演示` 卡（`0:27 ›`）；`按请求|按值|● 实时` + `查找脱敏过的词` + `全部 0` + 空态 + 底部「记录只存在这台电脑上，保留 30 天，不含原值」 |
 | 插件 | 三级面包屑 + 子导航；`国内镜像` 真开关 + `搜索插件和 npm...`；`全部 0` + `来源 全部 ▾` + `排序 最热 ▾`；`已有想装的？` 输入框 + `安装`；安全提示 + `编写插件 ↗`；已安装列表 |
 | Skydive | 功能说明卡、权限卡（屏幕录制/辅助功能/麦克风）、用法卡 + `高级` |
-| 设置 | 9 tab；`常规` 12 行精确顺序（外观 / 增加对比度 / 强调色 8 点 / 背景图片 / 色盲模式 / 减弱动态效果 / 加载时的喜鹊 / 智能路由已省 / 文字大小 / 界面字体 + `Aa 0123 · 中文` / 代码字体 + 预览 / 语言）；`配置目录/网关端口/内存/系统字体` 均在 `关于`；其余 8 tab 全中文真实摘要 |
+| 设置 | 9 tab；`常规` 12 行精确顺序（外观 / 增加对比度 / 强调色 7 个上游预设点 + 自定义 `+` 色点 / 背景图片 / 色盲模式 / 减弱动态效果 / 加载时的喜鹊 / 智能路由已省 / 文字大小 / 界面字体（系统默认/SF Pro Text/PingFang SC/Helvetica Neue/Arial + `Aa 0123 · 中文`）/ 代码字体（系统默认/SF Mono/Menlo/Monaco/Courier New）/ 语言）；`配置目录/网关端口/内存/系统字体` 均在 `关于`；其余 8 tab 全中文且改用 `toggle_switch` / `segmented_control`：额度（菜单栏额度/金额、已用|剩余、自动|仅手动、美元|人民币、日起点、数字单位）、网络与共享（端口、不带供应商模型 ID、局域网、HTTPS、双向 TLS）、模型（纯名称/自有模型纯名称/名称链接）、隐私与安全（脱敏总开关、密钥与密码、个人信息、请求内容、Agent 遥测、账号打码）、可观测性（OTLP 导出、导出指标、追踪代理对话）、同步与备份（启动时同步、加密备份、保留 7/30/90 天）、插件（国内镜像、自动更新、更新渠道） |
 
 ## 4. 真实持久化接线
 
-- `SettingsView` / `persist_settings` 新增接线：`accent`（经 `SemanticPalette::with_accent` 生效并回显选中环）、`autoGroups` / `groupNames`（无损 `extra` 映射）、`groupSink`、`groupFirstToken`、`groupPatience`、`pluginMirror`（`extra`）、`noSavings`、`uiFont` / `codeFont`、`masking_off`（脱敏总开关 `set_masking_flag("off")`）。
+- `SettingsView` / `persist_settings` 新增接线：`accent`（上游 7 个预设 + 任意自定义 hex；经 `SemanticPalette::with_accent` 生效并回显选中环）、`autoGroups` / `groupNames`（无损 `extra` 映射）、`groupSink`、`groupFirstToken`、`groupPatience`、`pluginMirror`（`extra`）、`noSavings`、`uiFont` / `codeFont`（写入/清除 `FontFace` 的真实 family/name/weight/style/stretch 字段，支持系统默认与已列出的真实系统字体）、`masking_off`（脱敏总开关 `set_masking_flag("off")`）。
+- 其余设置 tab 接线：`quotaLeft`、`quotaReads`、`currency`、`chineseUnits`、`dayStart`、`trayNoCost`、`bareModelIDs`/`bareModelIDsOnly`、`https`、`mtls`、`plainNames`、`plainOwnNames`、`noNameLinks`、`hideRequestText`、`agentTelemetryOff`、`chinaMirror`、`noAutoUpdate`、`updateChannel`；无现有字段的跨页偏好（`menuBarQuota`、`hideNames`、`otelExport`、`otelMetrics`、`otelAgentSessions`、`syncOnStart`、`syncEncrypt`、`backupKeep`）写入 settings.json 的无损 `extra` 映射，重启后仍能读回。
 - 既有状态机继续持久化：主题、语言、对比度、色盲、减弱动态、文字大小、托盘行为、Dock、局域网、网关端口、供应商启用/编辑/新增（密钥只显示打码值；`ProviderRow` 新增 `host`/`key_masked`，原始密钥不进入 UI 状态）、路由组启用/编辑、脱敏 secrets/personal。
 - 未改变上游 `settings.json` 未知字段的无损往返（`extra` flatten 保留）。
 
@@ -66,32 +67,32 @@
   - 26 张对比图 `scratch/phase7_compare/`（左原版/右 MagpieRS，各 1180×760）；
   - Light/Dark 侧边栏 **19/19** 墨迹带 `|Δy| ≤ 1.5px`（最大 `+1.02 / +0.99 px`）；
   - DeepSeek 彩色 Logo 自身居中：Light `Δx=-0.73 Δy=-0.67`，Dark `Δx=-0.79 Δy=-0.62`；
-  - 中文模式英文泄漏扫描：`desktop.rs` / `widgets.rs` / `desktop/pages.rs` 均 **0 开发者英文标签泄漏**（专有名词/模型 ID/URL/路径/内部事件键白名单）；
+  - 中文模式英文泄漏扫描：`desktop.rs` / `widgets.rs` / `desktop/pages.rs` 均 **0 开发者英文标签泄漏**；扫描覆盖中英混排字面量（不再跳过含中文字符串），仅允许上游专有名词/单位/产品技术词（如 MCP、API、GitHub、Claude Code、tiny-skia、TUI、OTLP、TLS、token、quota、auto）以及作为独立键出现的逻辑/内部值，含空格或中文的标签里出现非白名单英文 token 即失败；
   - 参考图 `hydration_report.json` 26/26 零 JS 错误；`settings_tabs_report.json` 9/9 零 JS 错误。
 - **代码门禁**：
   - `secret-scan`：`scanned 143 files`，exit 0（0 findings）
   - `cargo fmt --all --check`：exit 0
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`：exit 0
-  - `cargo test --workspace --locked`：29 suites / **243 passed / 0 failed**
+  - `cargo test --workspace --locked`：29 suites / **244 passed / 0 failed**
   - `wgpu` 空、零自有 `unsafe`、`src/` 非测试 `.unwrap()` 0、`*.go` 相对上游基线 0 改动、`internal/gui/assets/` 0 改动
   - `PARITY_MATRIX.md` 与 `DESIGN_TOKENS.md` 按 CI 命令重生成 `diff` 一致
 - **隔离内存实测**（`.tmp/phase7_mem.py`，配置 `/tmp/phase7-config`，端口 13425/13426，结束后确认端口释放）：
   - 托盘空闲：`top MEM 11M` / footprint `11 MB`（门槛 ≤15）、WebKit 子进程 0；
-  - GUI 打开：`top MEM 33M` / footprint `33 MB`（门槛 ≤80）、`ps RSS ≈71.4 MiB`、WebKit 0、VRAM delta 0；
-  - Web：`top MEM 1724K` / footprint 1696 KB；
-  - Release 二进制：`14,270,976 bytes`（13.61 MiB，门槛 ≤30 MiB）。
+  - GUI 打开：`top MEM 33M` / footprint `33 MB`（门槛 ≤80）、`ps RSS ≈71.3 MiB`、WebKit 0、VRAM delta 0；
+  - Web：`top MEM 1984K` / footprint 1956 KB；
+  - Release 二进制：`14,320,216 bytes`（13.66 MiB，门槛 ≤30 MiB）。
 
 ## 6. CI 状态（平台阻塞）与本地打包验证
 
 - 实现提交已推送：`9639b6301` → `origin/feat/rust-rewrite`。
 - GitHub Actions 未为本次推送创建 run：`gh workflow run` / workflow dispatch 返回 HTTP 422 `Actions has been disabled for this repository`；仓库 Actions 页横幅为「Workflows are not currently being run on this fork due to the scale of GitHub Actions usage. A repository maintainer can choose to re-enable these.」。
 - 已确认 `GET /repos/kusesad-1122/magpie/actions/permissions` 为 `enabled=true / allowed_actions=all`，`gh workflow enable` 与 `PUT .../actions/workflows/<id>/enable`、`PUT .../actions/permissions` 均无法解除该 fork 级开关（内置浏览器未登录，需仓库维护者在 GitHub 网页 Actions 页手动点击重新启用）。因此本轮 **无 CI run 与 Actions Artifact 可核验**，未伪造 run 号或下载结果。
-- 本地按 CI 同款 `rust/packaging/macos/package_app.sh` 打包到 `/tmp/phase7-dist` 并校验：`MagpieRS-x86_64.tar.gz` sha256 `3971642c16d6bf2b0eb6a946a6b2f87b02540bd6ea709eeaca2badf50b08043c`；`MagpieRS-x86_64.dmg` sha256 `b8f6760edd971b2286bcd53e4672eda8e39446936af1b2e69004a848e02e9c74`；`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、`magpie-rs 0.1.0`。
+- 本地按 CI 同款 `rust/packaging/macos/package_app.sh` 打包到 `/tmp/phase7-dist` 并校验：`MagpieRS-x86_64.tar.gz` sha256 `f32c8a3fd9e2c432f213b29eb05bccf1d141734edbc61f5715a3cbabf80f5376`；`MagpieRS-x86_64.dmg` sha256 `1e1a96deb0926d6e9de32f5ebda742b079b672d829f3da739caff8436782e133`；`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、`magpie-rs 0.1.0`。
 - 解除后重跑：在维护者已登录的 GitHub 网页打开 `https://github.com/kusesad-1122/magpie/actions` 点击重新启用工作流，随后对 `feat/rust-rewrite` 重新触发或推送以生成 `macos-26-intel` CI run，并下载校验 Artifact。
 
 ## 7. 诚实差异
 
-- 参考图中的 Settings 其余 8 tab、原版折线图/演示动画、完整多 API 代码片段与弹窗级编辑面板未逐帧复刻；部分页面以中文摘要卡/静态说明卡呈现等价信息。
+- 参考图中的 Settings 其余 8 tab 已按上游分区重建并接入真实读写与 `toggle_switch`/`segmented_control`，但仍是每个分区的代表字段与说明，并非 346 个 settings 字段的逐项全量编辑器；原版折线图/演示动画/完整多 API 代码片段与弹窗级编辑面板未逐帧复刻。
 - Skydive 在无头 Chrome 参考中回退为「这个窗口需要在 magpie 的 Mac 应用里使用」，Rust 原生桌面显示完整中文权限卡（按任务书要求）。
 - 原版 iced 无 CSS 级动画：滑动开关为即时状态切换（无缓动动画帧）；图表为按日条形而非折线；强调色 ring 选中态在 `常规` 页生效，但图表 series 等未逐一重着色。
 - 参考 mock 与 Rust 合成数据均处于同等空态或同等有数据态；真实后端未接的次要按钮保留 1:1 外观但不执行动作（如复制全部 ID、聊天页面、背景图片选择）。

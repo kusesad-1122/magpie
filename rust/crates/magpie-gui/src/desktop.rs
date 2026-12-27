@@ -254,6 +254,10 @@ pub struct DesktopUiState {
     pub quick_start_hidden: bool,
     /// Whether provider account keys are masked in the list.
     pub accounts_masked: bool,
+    /// Whether the custom accent colour editor is open.
+    pub accent_custom_open: bool,
+    /// Draft hex for the custom accent colour.
+    pub accent_draft: String,
     /// Plugin install input draft.
     pub install_draft: String,
     /// Search/filter draft.
@@ -301,6 +305,8 @@ impl DesktopUiState {
             agents_show_rest: false,
             quick_start_hidden: false,
             accounts_masked: true,
+            accent_custom_open: false,
+            accent_draft: String::new(),
             install_draft: String::new(),
             search: String::new(),
             port_draft,
@@ -741,6 +747,62 @@ pub enum Message {
     UiFontChosen(String),
     /// Persist the code font family choice.
     CodeFontChosen(String),
+    /// Open or close the custom accent colour editor.
+    AccentCustomToggle,
+    /// Update the custom accent hex draft.
+    AccentDraftChanged(String),
+    /// Apply the custom accent hex draft.
+    AccentApplyCustom,
+    /// Persist the menu-bar quota visibility preference.
+    MenuBarQuotaToggled(bool),
+    /// Persist the menu-bar cost preference.
+    MenuBarCostToggled(bool),
+    /// Persist whether remaining (true) or used (false) quota is shown.
+    QuotaDisplayChosen(bool),
+    /// Persist the quota refresh policy (`auto` or `manual`).
+    QuotaRefreshChosen(String),
+    /// Persist the display currency (`USD` or `CNY`).
+    CurrencyChosen(String),
+    /// Persist Chinese numeric units.
+    UnitsChosen(bool),
+    /// Persist the hour a usage day starts.
+    DayStartChosen(i64),
+    /// Persist the bare model id mode (`off` / `both` / `only`).
+    BareModelIdsChosen(String),
+    /// Persist the HTTPS listener preference.
+    HttpsToggled(bool),
+    /// Persist the mutual TLS preference.
+    MtlsToggled(bool),
+    /// Persist plain model names.
+    PlainNamesToggled(bool),
+    /// Persist plain names for own models.
+    PlainOwnNamesToggled(bool),
+    /// Persist clickable model name links.
+    NameLinksToggled(bool),
+    /// Persist hiding request bodies.
+    HideRequestTextToggled(bool),
+    /// Persist turning off every agent's telemetry.
+    AgentTelemetryOffToggled(bool),
+    /// Persist masking account names.
+    HideNamesToggled(bool),
+    /// Persist OTLP export.
+    OtelExportToggled(bool),
+    /// Persist OTLP metrics export.
+    OtelMetricsToggled(bool),
+    /// Persist tracing agents' own sessions.
+    OtelAgentSessionsToggled(bool),
+    /// Persist syncing on start.
+    SyncOnStartToggled(bool),
+    /// Persist encrypted backups.
+    SyncEncryptToggled(bool),
+    /// Persist backup retention days.
+    BackupKeepChosen(String),
+    /// Persist the China mirror preference.
+    ChinaMirrorToggled(bool),
+    /// Persist disabling automatic updates.
+    NoAutoUpdateToggled(bool),
+    /// Persist the update channel.
+    UpdateChannelChosen(String),
     /// Change search or filter draft.
     SearchChanged(String),
     /// Change port draft.
@@ -1322,6 +1384,17 @@ impl DesktopApp {
     }
 
     /// Update one daemon message.
+    fn apply_settings_change(&mut self, apply: impl FnOnce(&mut magpie_core::Settings)) {
+        let Some(ui) = self.ui.as_mut() else {
+            return;
+        };
+        let Ok(settings) = persist_settings(&ui.config_dir, &ui.system_locale, apply) else {
+            return;
+        };
+        ui.snapshot.settings = settings;
+        self.refresh_data();
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::InitTray => {
@@ -1431,6 +1504,199 @@ impl DesktopApp {
                 }
                 Task::none()
             }
+            Message::AccentCustomToggle => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.accent_custom_open = !ui.accent_custom_open;
+                    if ui.accent_custom_open && ui.accent_draft.is_empty() {
+                        ui.accent_draft = ui.snapshot.settings.accent.clone();
+                    }
+                }
+                Task::none()
+            }
+            Message::AccentDraftChanged(value) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.accent_draft = value;
+                }
+                Task::none()
+            }
+            Message::AccentApplyCustom => {
+                let hex = self
+                    .ui
+                    .as_ref()
+                    .and_then(|ui| normalize_accent_hex(&ui.accent_draft));
+                if let Some(accent) = hex {
+                    if let Some(ui) = self.ui.as_mut() {
+                        ui.accent_custom_open = false;
+                        ui.snapshot.settings.accent = accent.clone();
+                    }
+                    self.apply_settings_change(move |settings| {
+                        settings.accent = Some(accent);
+                    });
+                }
+                Task::none()
+            }
+            Message::MenuBarQuotaToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings
+                        .extra
+                        .insert("menuBarQuota".to_string(), serde_json::Value::Bool(enabled));
+                });
+                Task::none()
+            }
+            Message::MenuBarCostToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings.tray_no_cost = Some(!enabled);
+                });
+                Task::none()
+            }
+            Message::QuotaDisplayChosen(left) => {
+                self.apply_settings_change(move |settings| settings.quota_left = Some(left));
+                Task::none()
+            }
+            Message::QuotaRefreshChosen(mode) => {
+                self.apply_settings_change(move |settings| settings.quota_reads = Some(mode));
+                Task::none()
+            }
+            Message::CurrencyChosen(currency) => {
+                self.apply_settings_change(move |settings| settings.currency = Some(currency));
+                Task::none()
+            }
+            Message::UnitsChosen(chinese) => {
+                self.apply_settings_change(move |settings| {
+                    settings.chinese_units = Some(chinese);
+                });
+                Task::none()
+            }
+            Message::DayStartChosen(hour) => {
+                self.apply_settings_change(move |settings| settings.day_start = Some(hour));
+                Task::none()
+            }
+            Message::BareModelIdsChosen(mode) => {
+                self.apply_settings_change(move |settings| match mode.as_str() {
+                    "only" => {
+                        settings.bare_model_i_ds = Some(true);
+                        settings.bare_model_i_ds_only = Some(true);
+                    }
+                    "both" => {
+                        settings.bare_model_i_ds = Some(true);
+                        settings.bare_model_i_ds_only = Some(false);
+                    }
+                    _ => {
+                        settings.bare_model_i_ds = Some(false);
+                        settings.bare_model_i_ds_only = Some(false);
+                    }
+                });
+                Task::none()
+            }
+            Message::HttpsToggled(enabled) => {
+                self.apply_settings_change(move |settings| settings.https = Some(enabled));
+                Task::none()
+            }
+            Message::MtlsToggled(enabled) => {
+                self.apply_settings_change(move |settings| settings.mtls = Some(enabled));
+                Task::none()
+            }
+            Message::PlainNamesToggled(enabled) => {
+                self.apply_settings_change(move |settings| settings.plain_names = Some(enabled));
+                Task::none()
+            }
+            Message::PlainOwnNamesToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings.plain_own_names = Some(enabled);
+                });
+                Task::none()
+            }
+            Message::NameLinksToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings.no_name_links = Some(!enabled);
+                });
+                Task::none()
+            }
+            Message::HideRequestTextToggled(hidden) => {
+                self.apply_settings_change(move |settings| {
+                    settings.hide_request_text = Some(hidden);
+                });
+                Task::none()
+            }
+            Message::AgentTelemetryOffToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings.agent_telemetry_off = Some(enabled);
+                });
+                Task::none()
+            }
+            Message::HideNamesToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings
+                        .extra
+                        .insert("hideNames".to_string(), serde_json::Value::Bool(enabled));
+                });
+                Task::none()
+            }
+            Message::OtelExportToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings
+                        .extra
+                        .insert("otelExport".to_string(), serde_json::Value::Bool(enabled));
+                });
+                Task::none()
+            }
+            Message::OtelMetricsToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings
+                        .extra
+                        .insert("otelMetrics".to_string(), serde_json::Value::Bool(enabled));
+                });
+                Task::none()
+            }
+            Message::OtelAgentSessionsToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings.extra.insert(
+                        "otelAgentSessions".to_string(),
+                        serde_json::Value::Bool(enabled),
+                    );
+                });
+                Task::none()
+            }
+            Message::SyncOnStartToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings
+                        .extra
+                        .insert("syncOnStart".to_string(), serde_json::Value::Bool(enabled));
+                });
+                Task::none()
+            }
+            Message::SyncEncryptToggled(enabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings
+                        .extra
+                        .insert("syncEncrypt".to_string(), serde_json::Value::Bool(enabled));
+                });
+                Task::none()
+            }
+            Message::BackupKeepChosen(days) => {
+                self.apply_settings_change(move |settings| {
+                    settings
+                        .extra
+                        .insert("backupKeep".to_string(), serde_json::Value::String(days));
+                });
+                Task::none()
+            }
+            Message::ChinaMirrorToggled(enabled) => {
+                self.apply_settings_change(move |settings| settings.china_mirror = Some(enabled));
+                Task::none()
+            }
+            Message::NoAutoUpdateToggled(disabled) => {
+                self.apply_settings_change(move |settings| {
+                    settings.no_auto_update = Some(disabled);
+                });
+                Task::none()
+            }
+            Message::UpdateChannelChosen(channel) => {
+                self.apply_settings_change(move |settings| {
+                    settings.update_channel = Some(channel);
+                });
+                Task::none()
+            }
             Message::GroupAutoToggled(enabled) => {
                 if let Some(ui) = self.ui.as_mut()
                     && let Ok(settings) =
@@ -1529,31 +1795,21 @@ impl DesktopApp {
                 Task::none()
             }
             Message::UiFontChosen(font) => {
-                if let Some(ui) = self.ui.as_mut()
-                    && let Ok(settings) =
-                        persist_settings(&ui.config_dir, &ui.system_locale, |settings| {
-                            if font == "system" {
-                                settings.ui_font = None;
-                            }
-                        })
-                {
-                    ui.snapshot.settings = settings;
-                    self.refresh_data();
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.snapshot.settings.ui_font = font.clone();
                 }
+                self.apply_settings_change(move |settings| {
+                    settings.ui_font = font_choice(&font, "system");
+                });
                 Task::none()
             }
             Message::CodeFontChosen(font) => {
-                if let Some(ui) = self.ui.as_mut()
-                    && let Ok(settings) =
-                        persist_settings(&ui.config_dir, &ui.system_locale, |settings| {
-                            if font == "mono" {
-                                settings.code_font = None;
-                            }
-                        })
-                {
-                    ui.snapshot.settings = settings;
-                    self.refresh_data();
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.snapshot.settings.code_font = font.clone();
                 }
+                self.apply_settings_change(move |settings| {
+                    settings.code_font = font_choice(&font, "mono");
+                });
                 Task::none()
             }
             Message::SearchChanged(value) => {
@@ -2377,6 +2633,37 @@ fn bind_host(configured: &str, lan: bool) -> String {
     } else {
         configured.to_string()
     }
+}
+
+fn normalize_accent_hex(value: &str) -> Option<String> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    let body = trimmed.strip_prefix('#')?;
+    match body.len() {
+        3 if body.chars().all(|ch| ch.is_ascii_hexdigit()) => {
+            let mut out = String::from("#");
+            for ch in body.chars() {
+                out.push(ch);
+                out.push(ch);
+            }
+            Some(out)
+        }
+        6 if body.chars().all(|ch| ch.is_ascii_hexdigit()) => Some(trimmed),
+        _ => None,
+    }
+}
+
+fn font_choice(font: &str, default: &str) -> Option<magpie_core::settings::FontFace> {
+    if font == default || font.trim().is_empty() {
+        return None;
+    }
+    Some(magpie_core::settings::FontFace {
+        family: Some(font.to_string()),
+        name: Some(font.to_string()),
+        weight: Some(400.0),
+        style: Some("normal".to_string()),
+        stretch: Some(100.0),
+        extra: Default::default(),
+    })
 }
 
 fn normalize_icon_name(name: &str) -> String {
@@ -3610,7 +3897,7 @@ fn group_editor<'a>(
         ]
         .align_y(Alignment::Center),
         row![
-            editor_field("GROUP ID", id_input, palette),
+            editor_field("路由组标识", id_input, palette),
             editor_text(
                 "显示名称",
                 &draft.name,

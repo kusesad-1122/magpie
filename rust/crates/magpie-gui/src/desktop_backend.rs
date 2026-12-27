@@ -161,6 +161,56 @@ pub struct SettingsView {
     pub ui_font: String,
     /// Code font family preference (`mono` when unset).
     pub code_font: String,
+    /// Show quota numbers beside the menu-bar icon.
+    pub menu_bar_quota: bool,
+    /// Show request cost beside `trayNoCost` toggles it off.
+    pub menu_bar_cost: bool,
+    /// Quota display mode (true = remaining, false = used).
+    pub quota_left: bool,
+    /// Quota refresh policy (`auto` or `manual`).
+    pub quota_reads: String,
+    /// Display currency (`USD` or `CNY`).
+    pub currency: String,
+    /// Use Chinese numeric units (万/亿) instead of K/M/B.
+    pub chinese_units: bool,
+    /// Hour at which a usage day starts (0–6).
+    pub day_start: i64,
+    /// Bare model id mode (`off` / `both` / `only`).
+    pub bare_model_ids: String,
+    /// HTTPS listener preference.
+    pub https: bool,
+    /// Mutual TLS preference.
+    pub mtls: bool,
+    /// Plain model names without provider suffix.
+    pub plain_names: bool,
+    /// Plain names for own models.
+    pub plain_own_names: bool,
+    /// Show clickable model name links.
+    pub name_links: bool,
+    /// Hide request bodies from recent-requests pages.
+    pub hide_request_text: bool,
+    /// Turn off telemetry for every agent.
+    pub agent_telemetry_off: bool,
+    /// Mask account names across pages.
+    pub hide_names: bool,
+    /// OTLP export switch (lossless settings extra map).
+    pub otel_export: bool,
+    /// Export timing/token histograms with OTLP.
+    pub otel_metrics: bool,
+    /// Trace agents' own local sessions.
+    pub otel_agent_sessions: bool,
+    /// Sync on app start (lossless settings extra map).
+    pub sync_on_start: bool,
+    /// Encrypt backup archives (lossless settings extra map).
+    pub sync_encrypt: bool,
+    /// Backup retention in days (lossless settings extra map).
+    pub backup_keep: String,
+    /// Prefer the China plugin/update mirror.
+    pub china_mirror: bool,
+    /// Disable automatic update checks.
+    pub no_auto_update: bool,
+    /// Update channel (`stable` / `daily` / `beta`).
+    pub update_channel: String,
 }
 
 impl SettingsView {
@@ -170,6 +220,21 @@ impl SettingsView {
             .lang
             .clone()
             .unwrap_or_else(|| "system".to_string());
+        let extra_bool = |key: &str, default: bool| {
+            settings
+                .extra
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(default)
+        };
+        let extra_str = |key: &str, default: &str| {
+            settings
+                .extra
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(default)
+                .to_string()
+        };
         Self {
             theme: ThemePreference::parse(settings.theme.as_deref()),
             effective_language: pick(&language, system_locale),
@@ -232,6 +297,46 @@ impl SettingsView {
                 .as_ref()
                 .and_then(|face| face.name.clone().or_else(|| face.family.clone()))
                 .unwrap_or_else(|| "mono".to_string()),
+            menu_bar_quota: extra_bool("menuBarQuota", true),
+            menu_bar_cost: !settings.tray_no_cost.unwrap_or(false),
+            quota_left: settings.quota_left.unwrap_or(false),
+            quota_reads: settings
+                .quota_reads
+                .clone()
+                .unwrap_or_else(|| "auto".to_string()),
+            currency: settings
+                .currency
+                .clone()
+                .unwrap_or_else(|| "USD".to_string()),
+            chinese_units: settings.chinese_units.unwrap_or(false),
+            day_start: settings.day_start.unwrap_or(0),
+            bare_model_ids: if settings.bare_model_i_ds_only.unwrap_or(false) {
+                "only".to_string()
+            } else if settings.bare_model_i_ds.unwrap_or(false) {
+                "both".to_string()
+            } else {
+                "off".to_string()
+            },
+            https: settings.https.unwrap_or(false),
+            mtls: settings.mtls.unwrap_or(false),
+            plain_names: settings.plain_names.unwrap_or(false),
+            plain_own_names: settings.plain_own_names.unwrap_or(false),
+            name_links: !settings.no_name_links.unwrap_or(false),
+            hide_request_text: settings.hide_request_text.unwrap_or(false),
+            agent_telemetry_off: settings.agent_telemetry_off.unwrap_or(false),
+            hide_names: extra_bool("hideNames", true),
+            otel_export: extra_bool("otelExport", false),
+            otel_metrics: extra_bool("otelMetrics", false),
+            otel_agent_sessions: extra_bool("otelAgentSessions", false),
+            sync_on_start: extra_bool("syncOnStart", false),
+            sync_encrypt: extra_bool("syncEncrypt", false),
+            backup_keep: extra_str("backupKeep", "30"),
+            china_mirror: settings.china_mirror.unwrap_or(false),
+            no_auto_update: settings.no_auto_update.unwrap_or(false),
+            update_channel: settings
+                .update_channel
+                .clone()
+                .unwrap_or_else(|| "stable".to_string()),
         }
     }
 }
@@ -607,6 +712,31 @@ impl Default for SettingsView {
             savings_shown: true,
             ui_font: "system".to_string(),
             code_font: "mono".to_string(),
+            menu_bar_quota: true,
+            menu_bar_cost: true,
+            quota_left: false,
+            quota_reads: "auto".to_string(),
+            currency: "USD".to_string(),
+            chinese_units: false,
+            day_start: 0,
+            bare_model_ids: "off".to_string(),
+            https: false,
+            mtls: false,
+            plain_names: false,
+            plain_own_names: false,
+            name_links: true,
+            hide_request_text: false,
+            agent_telemetry_off: false,
+            hide_names: true,
+            otel_export: false,
+            otel_metrics: false,
+            otel_agent_sessions: false,
+            sync_on_start: false,
+            sync_encrypt: false,
+            backup_keep: "30".to_string(),
+            china_mirror: false,
+            no_auto_update: false,
+            update_channel: "stable".to_string(),
         }
     }
 }
@@ -1633,6 +1763,99 @@ mod tests {
         assert!(!masked.contains("abcdefgh"));
         assert_eq!(masked_key(None), "");
     }
+    #[test]
+    fn settings_preferences_fonts_and_custom_accent_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let locale = "en-US";
+        let face = |name: &str| magpie_core::settings::FontFace {
+            family: Some(name.to_string()),
+            name: Some(name.to_string()),
+            weight: Some(400.0),
+            style: Some("normal".to_string()),
+            stretch: Some(100.0),
+            extra: Default::default(),
+        };
+        let view = persist_settings(dir.path(), locale, |settings| {
+            settings.accent = Some("#123abc".to_string());
+            settings.ui_font = Some(face("SF Pro Text"));
+            settings.code_font = Some(face("Menlo"));
+            settings.quota_left = Some(true);
+            settings.quota_reads = Some("manual".to_string());
+            settings.currency = Some("CNY".to_string());
+            settings.chinese_units = Some(true);
+            settings.day_start = Some(2);
+            settings.tray_no_cost = Some(false);
+            settings.bare_model_i_ds = Some(true);
+            settings.bare_model_i_ds_only = Some(false);
+            settings.https = Some(true);
+            settings.mtls = Some(true);
+            settings.plain_names = Some(true);
+            settings.plain_own_names = Some(true);
+            settings.no_name_links = Some(false);
+            settings.hide_request_text = Some(true);
+            settings.agent_telemetry_off = Some(true);
+            settings.china_mirror = Some(true);
+            settings.no_auto_update = Some(true);
+            settings.update_channel = Some("beta".to_string());
+            for (key, value) in [
+                ("otelExport", true),
+                ("otelMetrics", true),
+                ("otelAgentSessions", true),
+                ("syncOnStart", true),
+                ("syncEncrypt", true),
+            ] {
+                settings
+                    .extra
+                    .insert(key.to_string(), serde_json::Value::Bool(value));
+            }
+            settings.extra.insert(
+                "backupKeep".to_string(),
+                serde_json::Value::String("90".to_string()),
+            );
+        })
+        .unwrap();
+        assert_eq!(view.accent, "#123abc");
+        assert_eq!(view.ui_font, "SF Pro Text");
+        assert_eq!(view.code_font, "Menlo");
+        assert!(view.quota_left);
+        assert_eq!(view.quota_reads, "manual");
+        assert_eq!(view.currency, "CNY");
+        assert!(view.chinese_units);
+        assert_eq!(view.day_start, 2);
+        assert!(view.menu_bar_cost);
+        assert_eq!(view.bare_model_ids, "both");
+        assert!(view.https);
+        assert!(view.mtls);
+        assert!(view.plain_names);
+        assert!(view.plain_own_names);
+        assert!(view.name_links);
+        assert!(view.hide_request_text);
+        assert!(view.agent_telemetry_off);
+        assert!(view.china_mirror);
+        assert!(view.no_auto_update);
+        assert_eq!(view.update_channel, "beta");
+        assert!(view.otel_export);
+        assert!(view.otel_metrics);
+        assert!(view.otel_agent_sessions);
+        assert!(view.sync_on_start);
+        assert!(view.sync_encrypt);
+        assert_eq!(view.backup_keep, "90");
+
+        let loaded = load_settings(&dir.path().join(magpie_core::SETTINGS_FILE)).unwrap();
+        let round = SettingsView::from_settings(&loaded, locale);
+        assert_eq!(round.ui_font, "SF Pro Text");
+        assert_eq!(round.code_font, "Menlo");
+        assert_eq!(round.currency, "CNY");
+        assert_eq!(round.bare_model_ids, "both");
+        assert_eq!(round.backup_keep, "90");
+        let palette = DataSnapshot {
+            settings: round,
+            ..DataSnapshot::default()
+        }
+        .palette(false);
+        assert_eq!(palette.accent, "#123abc");
+    }
+
     use std::fs;
 
     #[test]

@@ -222,21 +222,73 @@ pub struct SemanticPalette {
     pub series: [&'static str; 7],
 }
 
+/// Normalize an upstream accent hex (or 3-digit shorthand) and return the
+/// `(accent, accent-soft)` static tokens. Preset values match
+/// `internal/gui/assets/appearance.js`; custom colours are interned once in
+/// a bounded cache so the palette can keep `&'static str` tokens.
+fn accent_tokens(accent: &str) -> Option<(&'static str, &'static str)> {
+    let lower = accent.trim().to_ascii_lowercase();
+    let body = lower.strip_prefix('#')?;
+    let hex = match body.len() {
+        3 if body.chars().all(|ch| ch.is_ascii_hexdigit()) => {
+            let mut expanded = String::with_capacity(7);
+            expanded.push('#');
+            for ch in body.chars() {
+                expanded.push(ch);
+                expanded.push(ch);
+            }
+            expanded
+        }
+        6 if body.chars().all(|ch| ch.is_ascii_hexdigit()) => lower.clone(),
+        _ => return None,
+    };
+    match hex.as_str() {
+        "#4f46e5" => return Some(("#4f46e5", "#eef2ff")),
+        "#2563eb" => return Some(("#2563eb", "#eff6ff")),
+        "#0d9488" => return Some(("#0d9488", "#f0fdfa")),
+        "#16a34a" => return Some(("#16a34a", "#f0fdf4")),
+        "#ea580c" => return Some(("#ea580c", "#fff7ed")),
+        "#db2777" => return Some(("#db2777", "#fdf2f8")),
+        "#52525b" => return Some(("#52525b", "#f4f4f5")),
+        _ => {}
+    }
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<String, (&'static str, &'static str)>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    if let Some(found) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&hex)
+        .copied()
+    {
+        return Some(found);
+    }
+    let parse = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
+    let (r, g, b) = (parse(1..3)?, parse(3..5)?, parse(5..7)?);
+    let soft_channel = |ch: u8| -> u8 { ((ch as f32 * 0.12) + (255.0 * 0.88)).round() as u8 };
+    let soft = format!(
+        "#{:02x}{:02x}{:02x}",
+        soft_channel(r),
+        soft_channel(g),
+        soft_channel(b)
+    );
+    let plain_static: &'static str = Box::leak(hex.clone().into_boxed_str());
+    let soft_static: &'static str = Box::leak(soft.into_boxed_str());
+    let pair = (plain_static, soft_static);
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(hex, pair);
+    Some(pair)
+}
+
 impl SemanticPalette {
-    /// Apply an explicit upstream accent swatch (hex) over the theme default.
-    /// Only the built-in swatches are accepted so the palette keeps `'static`
-    /// token strings.
+    /// Apply an upstream accent colour (preset or any valid custom hex) over
+    /// the theme default.
     pub fn with_accent(mut self, accent: &str) -> Self {
-        let (plain, soft) = match accent.to_ascii_lowercase().as_str() {
-            "#4f46e5" => ("#4f46e5", "#eef2ff"),
-            "#0ea5e9" => ("#0ea5e9", "#e0f2fe"),
-            "#10b981" => ("#10b981", "#d1fae5"),
-            "#f59e0b" => ("#f59e0b", "#fef3c7"),
-            "#ef4444" => ("#ef4444", "#fee2e2"),
-            "#ec4899" => ("#ec4899", "#fce7f3"),
-            "#8b5cf6" => ("#8b5cf6", "#ede9fe"),
-            "#64748b" => ("#64748b", "#f1f5f9"),
-            _ => return self,
+        let Some((plain, soft)) = accent_tokens(accent) else {
+            return self;
         };
         self.accent = plain;
         self.accent_soft = soft;
