@@ -3,7 +3,7 @@
 > 最后更新：2026-12-27 · 当前阶段：**Phase 7 全 13 页内容与控件 1:1 复刻实现已推送（本地门禁/像素/泄漏/内存全绿；CI 受 GitHub fork 级 Actions 开关阻塞，待维护者网页启用）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
-## Phase 7 交付清单（本地门禁全绿，待提交后 CI 回填）
+## Phase 7 交付清单（实现 `9639b6301` / 文档 `63e7688b4` 已推送；本地门禁全绿，CI 受 fork 级 Actions 停用阻塞）
 
 - [x] 原版参考图（零 JS 错误）：`.tmp/capture_refs7.py` 修复 `gateway` 的 `p.agents is not iterable`（每 provider 补 `agents:[]`）、`state.profiles/gatewayHeld`、`settings.builtins.on`、`gateway.calls/keys`、`/api/library` 数组、`boot.js`/`wails/runtime.js` stub；`scratch/phase7_ref/` 26 张 1180×760；`hydration_report.json` 26/26 零 JS 错误；Settings 9 tab 参考图 + `settings_tabs_report.json` 9/9 零 JS 错误
 - [x] 基础控件库 `widgets.rs`：真 `toggle_switch`、`segmented_control`、8 圆点 `accent_palette`、`dropdown_pill`、`chevron_row`、带放大镜 `search_input_pill`；`page_scan.rs`（`scan_mock_pages` 无头扫描）；`setting_choices` 改造为分段控件并被各页复用
