@@ -1,6 +1,6 @@
 # Phase 7 全 13 页内容与控件级 1:1 复刻报告（含 Phase 7.1 精修）
 
-> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · Phase 7 基线：`80f9a7479e22f5c77e3cb1096dc31b2cf52e5a12` · Phase 7.1 精修基线：`67967e69ac22f2afd1c5c77e3cb1096dc31b2cf5`
+> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · Phase 7 基线：`80f9a7479e22f5c77e3cb1096dc31b2cf52e5a12` · Phase 7.1 精修基线：`67967e69ac22f2afd1c5c77e3cb1096dc31b2cf5` · Phase 7.1 实现提交：`2c06ec178`
 > 范围：严格对照只读的 `internal/gui/assets/`（`index.html` / `app.css` / `app.js` 及其页面插件），逐页重建 `MagpieRS` 13 个页面的正文区块、工具栏、控件形态与文案；未修改任何 `*.go`、`internal/gui/assets/`、现役 App、真实配置、`3425` 或 `.breezell/`。
 
 ## 0. Phase 7.1 精修（2026-12-27）

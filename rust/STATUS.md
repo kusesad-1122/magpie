@@ -3,7 +3,7 @@
 > 最后更新：2026-12-27 · 当前阶段：**Phase 7.1 精修完成并推送（左上角红绿灯对齐、toggle 半透明填充与折叠交互、10 页微瑕清零；本地门禁/像素/泄漏/内存/打包全绿；CI 仍受 GitHub fork 级 Actions 开关阻塞）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
-## Phase 7.1 精修清单（2026-12-27，基线 `67967e69ac22f2afd1c5c77e3cb1096dc31b2cf5`）
+## Phase 7.1 精修清单（2026-12-27，基线 `67967e69ac22f2afd1c5c77e3cb1096dc31b2cf5`，实现提交 `2c06ec178` 已推送）
 
 - [x] `.side-top` 水平/垂直校准：`desktop.rs` 改为 `left:96.0` / `right:0.0` / `top:3.0`（50px 高）；`check_ui_align7.py` 新增 `[3b]` 断言 `|Δx0|≤2.0px && |Δy|≤1.0px`，Light/Dark：toggle `x0=102`（Δx=-1.0）/`cy=26.0`（Δy=0.00）、bird `x0=130`（Δx=0）/`cy=25.5`（Δy=0.00）、magpie `x0=155`（Δx=0）/`cy=25.5`（Δy=-1.00）全部 PASS
 - [x] `toggle.svg` 的 `st-pane` 去实心 `fill`；`icons.rs::clear_svg_fill` + `fill="currentColor" fill-opacity="0.32"` 注入；单测 `clear_svg_fill_strips_only_the_named_element` 通过
