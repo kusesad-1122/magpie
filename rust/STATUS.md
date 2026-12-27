@@ -1,7 +1,19 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-27 · 当前阶段：**Phase 7.1 精修完成并推送（左上角红绿灯对齐、toggle 半透明填充与折叠交互、10 页微瑕清零；本地门禁/像素/泄漏/内存/打包全绿；CI 仍受 GitHub fork 级 Actions 开关阻塞）**
+> 最后更新：2026-12-27 · 当前阶段：**Phase 8 完成并推送（收起态红绿灯避让、官方在线源接入、全弹窗/抽屉/浮层 1:1 复刻；本地门禁/像素/在线源实测/内存/打包全绿；CI 仍受 GitHub fork 级 Actions 开关阻塞）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
+
+## Phase 8 交付清单（2026-12-27，基线 `3dda7b1e1`）
+
+- [x] **M1 收起态红绿灯避让**：`topbar` 收起态 `left:96.0 / top:2.0 / height:50.0`，新增空心 `toggle-empty.svg`，布局为 toggle + `#bird` + magpie + 面包屑；展开态 `left:20.0`；真机双态截图 `scratch/phase8_real_expanded.png` / `phase8_real_collapsed.png`（含真实 macOS 红绿灯，零遮挡）；`check_ui_align8.py` `[3c]` 断言 toggle x0=102 / bird 130 / magpie 155 / crumb 208 均 ≥92px，Δcy -1.00/0.00/-0.50 均 ≤1.0px
+- [x] **M2 官方在线源**：`magpie-storage/src/cache.rs` + `magpie-core/src/catalog.rs`（`fetch_catalog` / `CatalogClient` / 白名单 / TTL+ETag / 离线回退 / 24MiB / 图标代理 `fetch_icon`）；`config::resolve_cache_dir`；`plugin-bun` 重导出 `CatalogClient`；GUI `catalogs.rs` 接入插件目录/Partners/models.dev+bundled/资源库 4 市场
+- [x] **M2 实测**：`/tmp/phase8-live-smoke/live.log`：usemagpie plugins 1229 条（13,270,938 B）、raw github dist 1229 条（13,270,938 B）、models.dev 330 供应商 / 10,859 模型（7,506,553 B）、partners 9 个（6,142 B）；二次读取 partners `from_cache=true`；常规单测全部 `127.0.0.1:0` 本地 mock
+- [x] **M3 弹窗**：`widgets::modal_overlay` + `ModalSpec`；`desktop/modals.rs` 20 个 `ModalKind` 覆盖 14 类；`phase8_ref/modals/` 17 张（0 JS 错误）、`phase8_modals_shots/` 40 张（20×Light/Dark）、`phase8_compare/modals/` **16 对**并排对比图
+- [x] **视觉矩阵**：`scratch/phase8_check.txt` `RESULT: ALL PASS`；主视图 26/26、收起态 6/6、弹窗 16/16；26/26 参考图零 JS 错误 + 9/9 设置 tab 零 JS 错误；英文泄漏 0；3 处 Phase 7 微瑕复核通过
+- [x] **门禁**：`secret-scan` 154 files / 0 findings、`fmt --check`、`clippy -D warnings`、tests **30 suites / 256 passed / 0 failed**、无 `wgpu`、零自有 `unsafe`、`src/` 非测试 unwrap 0、Go/assets 0 改动、文档 diff 0、`verify-repo` 通过
+- [x] **隔离内存**：托盘 `11M/11 MB`；GUI 基线 `40M/40 MB`；弹窗 tour 峰值 `top MEM 57M`（≤80M）；VRAM delta 0、WebKit 0、Web `1804K`、release 二进制 `16,036,688 bytes`、端口释放
+- [x] **打包**（`/tmp/phase8-dist`）：codesign OK、`shasum -c` OK、Bundle ID/LSUIElement/x86_64/`magpie-rs 0.1.0`；tar `63294c70b38607da3aa9a197d5bdd4e0a3a2d1b81fcf713b1d80fbdca48a34c8`、dmg `5f851002740c21a6474ea449fa7f57c1a81f5c7a7e7e63e7f57a1b6c58248b48`
+- [ ] CI run / Artifact：fork 级 Actions 仍停用，待维护者网页启用后重跑回填
 
 ## Phase 7.1 精修清单（2026-12-27，基线 `67967e69ac22f2afd1c5c77e3cb1096dc31b2cf5`，实现提交 `2c06ec178` 已推送）
 

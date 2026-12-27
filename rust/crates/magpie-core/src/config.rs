@@ -128,6 +128,16 @@ pub fn config_dir() -> PathBuf {
     resolve_config_dir(override_dir.as_deref(), home.as_deref())
 }
 
+/// Resolve the cache subdirectory for a config directory.
+pub fn resolve_cache_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("cache")
+}
+
+/// Resolve `$MAGPIE_CONFIG_DIR/cache/` for the active process.
+pub fn cache_dir() -> PathBuf {
+    resolve_cache_dir(&config_dir())
+}
+
 /// Load a Settings JSON document from `path`, preserving unknown keys in
 /// `Settings::extra` for lossless round-trip.
 ///

@@ -336,6 +336,20 @@ impl MaskingEngine {
         &self.config
     }
 
+    /// Convenience wrapper for diagnostic/log strings: returns only the
+    /// redacted text so callers cannot accidentally print the raw input.
+    pub fn redact_for_log(&self, text: &str) -> String {
+        self.mask(text).text
+    }
+
+    /// Standalone redaction helper for code paths without an engine.
+    pub fn redact_secrets(text: &str) -> String {
+        match Self::new(MaskingConfig::default()) {
+            Ok(engine) => engine.redact_for_log(text),
+            Err(_) => text.to_string(),
+        }
+    }
+
     /// Mask `text`, replacing matching spans with deterministic placeholders.
     pub fn mask(&self, text: &str) -> MaskedText {
         if !self.config.enabled() || text.is_empty() {

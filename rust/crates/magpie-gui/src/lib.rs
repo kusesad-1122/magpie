@@ -4,6 +4,7 @@
 //! system-font helpers, UI language and memory sampling, and the menu-bar
 //! daemon lifecycle.
 
+pub mod catalogs;
 pub mod design_tokens;
 pub mod desktop;
 pub mod desktop_backend;

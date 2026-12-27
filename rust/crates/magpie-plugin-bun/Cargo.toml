@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Bun plugin host supervisor for MagpieRS (Phase 2)"
 
 [dependencies]
+magpie-core = { path = "../magpie-core" }
 magpie-plugin-protocol = { path = "../magpie-plugin-protocol" }
 magpie-storage = { path = "../magpie-storage" }
 serde = { workspace = true }

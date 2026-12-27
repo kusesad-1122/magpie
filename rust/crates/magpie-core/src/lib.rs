@@ -5,6 +5,7 @@
 //! schemas (`settings.json`, `providers.json`, `plugins.json`, `library.json`,
 //! `caller-keys.json`, `logins.json`, `gateway.json`) and gateway domain types.
 
+pub mod catalog;
 pub mod config;
 pub mod domain;
 pub mod git_state;
@@ -16,11 +17,14 @@ pub mod providers;
 pub mod secret_scan;
 pub mod settings;
 
+pub use catalog::{
+    Catalog, CatalogClient, FetchError, fetch_bytes, fetch_catalog, plugin_readme_urls,
+};
 pub use config::{
     CALLER_KEYS_FILE, CONFIG_DIR_ENV, CallerKey, ConfigError, DEFAULT_GATEWAY_PORT, GATEWAY_FILE,
     GatewayFile, ISOLATED_TEST_PORT, LIBRARY_FILE, LOGINS_FILE, PLUGINS_FILE, PROVIDERS_FILE,
-    SETTINGS_FILE, config_dir, load_caller_keys, load_gateway_file, load_settings, mask_secret,
-    resolve_config_dir,
+    SETTINGS_FILE, cache_dir, config_dir, load_caller_keys, load_gateway_file, load_settings,
+    mask_secret, resolve_cache_dir, resolve_config_dir,
 };
 pub use domain::{GatewayError, ModelPricing, QuotaWindow, RouteStrategy};
 pub use git_state::{GitError, GitRemote, RepoState, verify_repo_state};

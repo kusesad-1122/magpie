@@ -9,6 +9,7 @@ use iced::widget::{button, column, container, pick_list, row, space, svg, text, 
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Vector};
 
 use crate::design_tokens::SemanticPalette;
+use crate::desktop::Message;
 
 fn color(hex: &str) -> Color {
     let hex = hex.trim_start_matches('#');
@@ -496,6 +497,109 @@ pub fn section_caption<'a>(
             ..Font::DEFAULT
         })
         .color(color(palette.muted))
+        .into()
+}
+
+/// Geometry and scrim settings of an upstream `#modal .dialog`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModalSpec {
+    /// Preferred dialog width in logical pixels.
+    pub width: f32,
+    /// Maximum dialog width.
+    pub max_width: f32,
+    /// Corner radius (upstream: 14px).
+    pub radius: f32,
+    /// Scrim opacity (upstream: rgba(0, 0, 0, .28)).
+    pub scrim_alpha: f32,
+    /// Extra top padding for the macOS drag strip.
+    pub top_padding: f32,
+}
+
+impl ModalSpec {
+    /// Standard 600px dialog (`#modal .dialog`).
+    pub fn standard() -> Self {
+        Self {
+            width: 600.0,
+            max_width: 600.0,
+            radius: 14.0,
+            scrim_alpha: 0.28,
+            top_padding: 50.0,
+        }
+    }
+
+    /// Roomier provider editor (`min(max(600px, 56vw), 880px)` at 1180px).
+    pub fn roomy() -> Self {
+        Self {
+            width: 660.8,
+            max_width: 880.0,
+            radius: 14.0,
+            scrim_alpha: 0.28,
+            top_padding: 50.0,
+        }
+    }
+}
+
+/// Render an upstream-style modal overlay: translucent scrim, 14px rounded
+/// card with hairline border and layered drop shadow, centered under the
+/// macOS drag strip.
+///
+/// The returned element fills the window and is meant to be placed over the
+/// page with `iced::widget::stack!`.
+pub fn modal_overlay<'a>(
+    spec: &ModalSpec,
+    body: impl FnOnce() -> Element<'a, Message>,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let radius = spec.radius;
+    let card = container(
+        container(body())
+            .max_width(spec.max_width)
+            .width(Length::Fixed(spec.width)),
+    )
+    .width(Length::Shrink)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(color(palette.card))),
+        border: Border {
+            color: color(palette.line),
+            width: 1.0,
+            radius: radius.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.32),
+            offset: Vector::new(0.0, 24.0),
+            blur_radius: 60.0,
+        },
+        ..container::Style::default()
+    });
+    let ambient = container(card).style(move |_| container::Style {
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.12),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        ..container::Style::default()
+    });
+    let scrim_alpha = spec.scrim_alpha;
+    container(ambient)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(Padding {
+            top: spec.top_padding,
+            right: 24.0,
+            bottom: 28.0,
+            left: 24.0,
+        })
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.0,
+                0.0,
+                0.0,
+                scrim_alpha,
+            ))),
+            ..container::Style::default()
+        })
         .into()
 }
 

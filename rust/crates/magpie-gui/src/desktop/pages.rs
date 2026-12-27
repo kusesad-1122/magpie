@@ -5,6 +5,8 @@
 //! Shared controls live in `crate::widgets`; the shell (sidebar, topbar and
 //! navigation) stays in `desktop.rs`.
 
+use std::collections::BTreeSet;
+
 use iced::widget::{button, column, container, row, space, svg, text, text_input};
 use iced::{Alignment, Background, Border, Element, Font, Length, Padding};
 
@@ -289,7 +291,13 @@ pub(super) fn agents_page<'a>(
             ]
             .spacing(2)
             .width(Length::Fill),
-            text_link("详情 ›", None, palette),
+            text_link(
+                "详情 ›",
+                Some(Message::OpenModal(ModalKind::AgentDetail(
+                    agent.label.clone()
+                ))),
+                palette,
+            ),
             toggle_switch(active, Message::WireAgent(agent.label.clone()), palette),
         ]
         .spacing(10)
@@ -333,9 +341,17 @@ pub(super) fn agents_page<'a>(
             }
         });
         list = list.push(
-            row![fold_row, secondary_button("管理", None, false, palette)]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            row![
+                fold_row,
+                secondary_button(
+                    "管理",
+                    Some(Message::OpenModal(ModalKind::AgentsManage)),
+                    false,
+                    palette,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         );
         if ui.agents_show_rest {
             for agent in rest {
@@ -356,7 +372,12 @@ pub(super) fn agents_page<'a>(
                 })
                 .color(color(palette.fg)),
             space::horizontal(),
-            secondary_button("＋ 保存当前", None, false, palette),
+            secondary_button(
+                "＋ 保存当前",
+                Some(Message::OpenModal(ModalKind::AgentPlans)),
+                false,
+                palette,
+            ),
         ]
         .align_y(Alignment::Center),
         text("还没有 · 保存各 Agent 的设置和资源库的分配，之后一键切回")
@@ -377,7 +398,12 @@ pub(super) fn sessions_page<'a>(
         search_bar(ui, "搜索会话", palette),
         space::horizontal(),
         secondary_button("⇅", None, false, palette),
-        secondary_button("回收站", None, false, palette),
+        secondary_button(
+            "回收站",
+            Some(Message::OpenModal(ModalKind::RecycleBin)),
+            false,
+            palette,
+        ),
         secondary_button(
             "设置 ›",
             Some(Message::OpenSettings(SettingsTab::General)),
@@ -426,6 +452,13 @@ pub(super) fn sessions_page<'a>(
                     .spacing(2)
                     .width(Length::Fill),
                     badge(session.path.clone(), palette.fg_2, palette.pill, palette),
+                    text_link(
+                        "详情 ›",
+                        Some(Message::OpenModal(ModalKind::SessionDetail(
+                            session.id.clone(),
+                        ))),
+                        palette,
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
@@ -517,6 +550,11 @@ pub(super) fn library_page<'a>(
                         })
                 });
             }
+            filter_row = filter_row.push(space::horizontal()).push(text_link(
+                "发现市场 ›",
+                Some(Message::OpenModal(ModalKind::McpDiscover)),
+                palette,
+            ));
             let mut mcp = column![
                 row![
                     container(nav_svg(ui, "bird", 16.0, palette.muted))
@@ -548,7 +586,11 @@ pub(super) fn library_page<'a>(
                         .style(pill_style(palette, palette.pill, palette.muted)),
                     text("MCP 调用").size(12.5).color(color(palette.fg)),
                     space::horizontal(),
-                    text("›").size(15.0).color(color(palette.muted)),
+                    text_link(
+                        "详情 ›",
+                        Some(Message::OpenModal(ModalKind::McpDetail)),
+                        palette,
+                    ),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center)
@@ -619,8 +661,18 @@ pub(super) fn artifacts_page<'a>(
     palette: SemanticPalette,
 ) -> Element<'a, Message> {
     let toolbar = row![
-        secondary_button("导入分享链接", None, false, palette),
-        secondary_button("分享服务器", None, false, palette),
+        secondary_button(
+            "导入分享链接",
+            Some(Message::OpenModal(ModalKind::ImportArtifact)),
+            false,
+            palette,
+        ),
+        secondary_button(
+            "分享服务器",
+            Some(Message::OpenModal(ModalKind::ShareServer)),
+            false,
+            palette,
+        ),
         space::horizontal(),
     ]
     .spacing(8)
@@ -703,7 +755,14 @@ pub(super) fn artifacts_page<'a>(
                         palette.accent_soft,
                         palette
                     ),
-                    secondary_button("预览", None, false, palette),
+                    secondary_button(
+                        "预览",
+                        Some(Message::OpenModal(ModalKind::ArtifactPreview(
+                            artifact.path.clone(),
+                        ))),
+                        false,
+                        palette,
+                    ),
                     secondary_button("导出", None, false, palette),
                 ]
                 .spacing(8)
@@ -825,7 +884,9 @@ fn provider_row<'a>(
             ),
             button(text("›").size(15.0).color(color(palette.muted)))
                 .padding(Padding::from([2.0, 6.0]))
-                .on_press(Message::EditProvider(provider.id.clone()))
+                .on_press(Message::OpenModal(ModalKind::ProviderDetail(
+                    provider.id.clone(),
+                )))
                 .style(|_, status| {
                     let hovered =
                         matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -877,7 +938,11 @@ pub(super) fn providers_page<'a>(
             ui.accounts_masked,
             palette,
         ),
-        primary_button("＋ 添加供应商", Message::AddProvider, palette),
+        primary_button(
+            "＋ 添加供应商",
+            Message::OpenModal(ModalKind::AddProvider),
+            palette,
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1020,10 +1085,29 @@ pub(super) fn groups_page<'a>(
 
     let toolbar = row![
         space::horizontal(),
-        secondary_button("路由组市场", None, false, palette),
-        secondary_button("导入", None, false, palette),
-        secondary_button("智能创建", None, false, palette),
-        primary_button("＋ 新建组", Message::AddGroup, palette),
+        secondary_button(
+            "路由组市场",
+            Some(Message::OpenModal(ModalKind::GroupMarket)),
+            false,
+            palette,
+        ),
+        secondary_button(
+            "导入",
+            Some(Message::OpenModal(ModalKind::GroupImport)),
+            false,
+            palette,
+        ),
+        secondary_button(
+            "智能创建",
+            Some(Message::OpenModal(ModalKind::GroupSmart)),
+            false,
+            palette,
+        ),
+        primary_button(
+            "＋ 新建组",
+            Message::OpenModal(ModalKind::NewGroup),
+            palette,
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1426,6 +1510,18 @@ pub(super) fn gateway_page<'a>(
                 })
                 .color(color(palette.fg)),
             space::horizontal(),
+            secondary_button(
+                "接入详情",
+                Some(Message::OpenModal(ModalKind::GatewayConnect)),
+                false,
+                palette,
+            ),
+            secondary_button(
+                "API 密钥",
+                Some(Message::OpenModal(ModalKind::ApiKeys)),
+                false,
+                palette,
+            ),
             secondary_button("复制全部 ID", None, false, palette),
         ]
         .align_y(Alignment::Center),
@@ -1513,13 +1609,22 @@ pub(super) fn gateway_page<'a>(
 
     content = content.push(card_section(
         column![
-            text("最近调用")
-                .size(13.0)
-                .font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::DEFAULT
-                })
-                .color(color(palette.fg)),
+            row![
+                text("最近调用")
+                    .size(13.0)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..Font::DEFAULT
+                    })
+                    .color(color(palette.fg)),
+                space::horizontal(),
+                text_link(
+                    "查看详情 ›",
+                    Some(Message::OpenModal(ModalKind::RecentCall)),
+                    palette,
+                ),
+            ]
+            .align_y(Alignment::Center),
             text("尚无调用记录 · 0 次请求 · 0 个令牌")
                 .size(11.5)
                 .color(color(palette.muted)),
@@ -1582,6 +1687,12 @@ pub(super) fn usage_page<'a>(
         space::horizontal(),
         refresh_button,
         dropdown_pill(palette, &refresh_options, Some(0), |_| Message::Refresh),
+        secondary_button(
+            "自定义范围",
+            Some(Message::OpenModal(ModalKind::UsageCustom)),
+            false,
+            palette,
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1783,6 +1894,11 @@ pub(super) fn masking_page<'a>(
         ]
         .spacing(2)
         .width(Length::Fill),
+        text_link(
+            "播放演示 ›",
+            Some(Message::OpenModal(ModalKind::MaskingDemo)),
+            palette,
+        ),
         text("0:27").size(11.0).color(color(palette.muted)),
         text("›").size(15.0).color(color(palette.muted)),
     ]
@@ -1857,12 +1973,27 @@ pub(super) fn plugins_page<'a>(
     ];
     let sort_options = vec!["最热".to_string(), "最新".to_string(), "名称".to_string()];
     let filter_row = row![
-        badge("全部 0", palette.fg, palette.sel, palette),
+        badge(
+            format!("全部 {}", ui.catalogs.plugins.len()),
+            palette.fg,
+            palette.sel,
+            palette,
+        ),
         space::horizontal(),
         text("来源").size(11.5).color(color(palette.muted)),
-        dropdown_pill(palette, &source_options, Some(0), |_| Message::Refresh),
+        dropdown_pill(
+            palette,
+            &source_options,
+            Some(ui.plugins_source.min(3)),
+            Message::PluginsSourceChosen,
+        ),
         text("排序").size(11.5).color(color(palette.muted)),
-        dropdown_pill(palette, &sort_options, Some(0), |_| Message::Refresh),
+        dropdown_pill(
+            palette,
+            &sort_options,
+            Some(ui.plugins_sort.min(2)),
+            Message::PluginsSortChosen,
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1916,7 +2047,158 @@ pub(super) fn plugins_page<'a>(
                 palette,
             ));
         }
-        1 => {}
+        1 => {
+            let filtered =
+                ui.catalogs
+                    .filtered_plugins(&ui.search, ui.plugins_source, ui.plugins_sort);
+            let total = ui.catalogs.plugins.len();
+            if total == 0 && ui.catalogs.loading {
+                content = content.push(card_section(
+                    empty_state(
+                        "正在加载官方插件市场",
+                        "从 usemagpie.ai 与 magpie-community/plugins 拉取目录…",
+                        palette,
+                    ),
+                    palette,
+                ));
+            } else if total == 0 {
+                let reason = ui
+                    .catalogs
+                    .plugins_error
+                    .clone()
+                    .unwrap_or_else(|| "暂无插件目录".to_string());
+                content = content.push(card_section(
+                    empty_state("插件市场暂不可用", &reason, palette),
+                    palette,
+                ));
+            } else {
+                let installed: BTreeSet<String> = ui
+                    .snapshot
+                    .plugins
+                    .iter()
+                    .map(|plugin| plugin.name.clone())
+                    .collect();
+                let mut list = column![].spacing(0);
+                for (index, plugin) in filtered.iter().take(40).enumerate() {
+                    if index > 0 {
+                        list = list.push(divider_row(palette));
+                    }
+                    let icon_handle = plugin.icon.clone().or_else(|| {
+                        plugin
+                            .remote_icon_url
+                            .as_ref()
+                            .and_then(|url| ui.catalogs.remote_icons.get(url))
+                            .map(|bytes| svg::Handle::from_memory(bytes.clone()))
+                    });
+                    let icon: Element<'a, Message> = if let Some(handle) = icon_handle {
+                        container(svg::Svg::new(handle).width(22.0).height(22.0))
+                            .width(Length::Fixed(32.0))
+                            .height(Length::Fixed(32.0))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(pill_style(palette, palette.pill, palette.fg))
+                            .into()
+                    } else {
+                        let initial = plugin
+                            .name
+                            .chars()
+                            .next()
+                            .unwrap_or('P')
+                            .to_uppercase()
+                            .to_string();
+                        container(text(initial).size(12.0).color(color(palette.accent)))
+                            .width(Length::Fixed(32.0))
+                            .height(Length::Fixed(32.0))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(pill_style(palette, palette.accent_soft, palette.accent))
+                            .into()
+                    };
+                    let mut tags_row = row![].spacing(5).align_y(Alignment::Center);
+                    for tag in plugin.tags().into_iter().take(3) {
+                        tags_row = tags_row.push(badge(tag, palette.fg_2, palette.pill, palette));
+                    }
+                    tags_row = tags_row.push(space::horizontal()).push(text_link(
+                        "详情",
+                        Some(Message::OpenModal(ModalKind::PluginDetail(
+                            plugin.name.clone(),
+                        ))),
+                        palette,
+                    ));
+                    if plugin.needs_trust_warning() {
+                        tags_row = tags_row.push(badge(
+                            "安全提示：请核对来源",
+                            palette.amber,
+                            palette.amber_soft,
+                            palette,
+                        ));
+                    }
+                    let target = if plugin.package.is_empty() {
+                        plugin.name.clone()
+                    } else {
+                        plugin.package.clone()
+                    };
+                    let is_installed =
+                        installed.contains(&plugin.package) || installed.contains(&plugin.name);
+                    let action: Element<'a, Message> = if is_installed {
+                        badge("已安装", palette.green, palette.green_soft, palette)
+                    } else {
+                        primary_button("安装", Message::InstallFromMarket(target), palette)
+                    };
+                    list = list.push(
+                        row![
+                            icon,
+                            column![
+                                row![
+                                    text(plugin.name.clone())
+                                        .size(13.0)
+                                        .color(color(palette.fg)),
+                                    text(if plugin.owner.is_empty() {
+                                        plugin.source.to_string()
+                                    } else {
+                                        format!("作者 {}", plugin.owner)
+                                    })
+                                    .size(11.0)
+                                    .color(color(palette.muted)),
+                                    space::horizontal(),
+                                    text(if plugin.version.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("v{}", plugin.version)
+                                    })
+                                    .size(10.5)
+                                    .color(color(palette.faint)),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                                text(plugin.description.clone())
+                                    .size(11.5)
+                                    .color(color(palette.muted)),
+                                tags_row,
+                            ]
+                            .spacing(3)
+                            .width(Length::Fill),
+                            action,
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .padding(Padding::from([8.0, 2.0])),
+                    );
+                }
+                content = content.push(card_section(list, palette));
+                let status = format!(
+                    "官方目录 {total} 个 · 显示 {} 个 · {} · 来源：{}",
+                    filtered.len().min(40),
+                    if ui.catalogs.plugins_from_cache {
+                        "磁盘缓存"
+                    } else {
+                        "在线拉取"
+                    },
+                    ui.catalogs.plugins_source
+                );
+                content = content.push(muted(status, palette));
+            }
+        }
         _ => {
             if ui.snapshot.plugins.is_empty() {
                 content = content.push(card_section(
@@ -2045,7 +2327,12 @@ pub(super) fn skydive_page<'a>(
                 text("选好模型后，Skydive 会按你的要求观看、讲解或执行。")
                     .size(11.5)
                     .color(color(palette.muted)),
-                secondary_button("高级", None, false, palette),
+                secondary_button(
+                    "高级",
+                    Some(Message::OpenModal(ModalKind::SkydiveAdvanced)),
+                    false,
+                    palette,
+                ),
             ]
             .spacing(8),
             palette,
@@ -2150,7 +2437,7 @@ fn settings_general<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Ele
                 &ACCENT_SWATCHES,
                 selected_accent,
                 |swatch| if swatch.is_empty() {
-                    Message::AccentCustomToggle
+                    Message::OpenModal(ModalKind::AccentCustom)
                 } else {
                     Message::AccentChosen(swatch.to_string())
                 },

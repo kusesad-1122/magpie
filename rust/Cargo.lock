@@ -2147,10 +2147,12 @@ version = "0.1.0"
 dependencies = [
  "magpie-storage",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
+ "tokio",
 ]
 
 [[package]]
@@ -2182,6 +2184,7 @@ dependencies = [
 name = "magpie-gui"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "iced",
  "image",
  "magpie-agent",
@@ -2207,6 +2210,7 @@ name = "magpie-plugin-bun"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "magpie-core",
  "magpie-plugin-protocol",
  "magpie-storage",
  "serde",

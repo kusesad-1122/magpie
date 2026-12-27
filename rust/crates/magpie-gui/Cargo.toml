@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Design tokens and iced (tiny-skia CPU) desktop UI for MagpieRS"
 
 [dependencies]
+flate2 = { workspace = true }
 iced = { workspace = true }
 image = { workspace = true }
 magpie-agent = { path = "../magpie-agent" }

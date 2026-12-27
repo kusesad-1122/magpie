@@ -19,6 +19,7 @@ pub use host::{
     FetchItem, FetchStream, HostConfig, HostLaunch, HostMetrics, PluginEntry, PluginHostManager,
     StreamHead,
 };
+pub use magpie_core::catalog::CatalogClient;
 pub use packages::{PLUGINS_DIR, PackageManager, PluginPackage, list_installed, plugins_dir};
 pub use providers::{PluginProviderEntry, load_plugin_providers};
 pub use scripts::HostScripts;

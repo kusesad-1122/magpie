@@ -17,6 +17,7 @@ use magpie_core::load_settings;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::catalogs::{CatalogLoadResult, CatalogState, fetch_plugin_icon, load_catalogs};
 use crate::design_tokens::{SemanticPalette, ThemePreference, iced_color};
 use crate::desktop_backend::{
     DataSnapshot, GroupDraft, GroupRow, PluginRow, ProviderDraft, ProviderRow, RuntimeController,
@@ -28,7 +29,9 @@ use crate::desktop_backend::{
 use crate::icons::IconCache;
 use crate::ramuse::{MemorySample, sample_current_process};
 use crate::uilang::{Language, TextKey, env_locale, parse_apple_languages, text as tr};
+use modals::{ModalKind, ModalState};
 
+mod modals;
 mod pages;
 
 const WINDOW_WIDTH: f32 = 1180.0;
@@ -274,6 +277,14 @@ pub struct DesktopUiState {
     editor_error: Option<String>,
     /// Redacted data snapshot.
     pub snapshot: DataSnapshot,
+    /// Official online catalogs (plugins, partners, models.dev, library).
+    pub catalogs: CatalogState,
+    /// Active modal / sheet / drawer, if any.
+    pub modal: Option<ModalState>,
+    /// Plugin Discover source filter index.
+    pub plugins_source: usize,
+    /// Plugin Discover sort order index.
+    pub plugins_sort: usize,
     /// Lazy, bounded SVG handle cache.
     pub icons: IconCache,
     /// Last status/toast text.
@@ -296,7 +307,7 @@ impl DesktopUiState {
             system_locale,
             view: View::Providers,
             settings_open: false,
-            sidebar_collapsed: false,
+            sidebar_collapsed: std::env::var("MAGPIE_START_COLLAPSED").as_deref() == Ok("1"),
             settings_tab: SettingsTab::General,
             library_tab: 2,
             usage_tab: 0,
@@ -317,6 +328,10 @@ impl DesktopUiState {
             editor: None,
             editor_error: None,
             snapshot,
+            catalogs: CatalogState::default(),
+            modal: None,
+            plugins_source: 0,
+            plugins_sort: 0,
             icons: IconCache::default(),
             status: None,
             drop_signal,
@@ -383,6 +398,7 @@ impl DesktopUiState {
             "lib-library",
             "lib-discover",
             "lib-pulse",
+            "toggle-empty",
         ] {
             self.icons.get_nav(name);
         }
@@ -739,6 +755,36 @@ pub enum Message {
     HideQuickStart,
     /// Toggle the provider-key masking preview.
     ToggleAccountsMasked,
+    /// Background catalog load finished.
+    CatalogsLoaded(CatalogLoadResult),
+    /// Request an explicit catalog reload.
+    LoadCatalogs,
+    /// Choose the plugin Discover source filter.
+    PluginsSourceChosen(usize),
+    /// Choose the plugin Discover sort order.
+    PluginsSortChosen(usize),
+    /// Fill the plugin install box from an official market card.
+    InstallFromMarket(String),
+    /// Open a modal / sheet / drawer.
+    OpenModal(ModalKind),
+    /// Close the active modal.
+    CloseModal,
+    /// Update the active modal search/filter query.
+    ModalQueryChanged(String),
+    /// Update the active modal primary draft input.
+    ModalDraftChanged(String),
+    /// Select an item inside the active modal.
+    ModalSelect(usize),
+    /// Run the active modal's primary action.
+    ModalPrimaryAction,
+    /// Run a secondary action inside the active modal.
+    ModalSecondaryAction,
+    /// Run a destructive action inside the active modal.
+    ModalDangerAction,
+    /// Close the modal and dispatch a palette result.
+    PaletteAction(Box<Message>),
+    /// Result of a lazy remote icon fetch.
+    IconFetched(String, Result<Vec<u8>, String>),
     /// Persist the chosen accent colour.
     AccentChosen(String),
     /// Persist the automatic routing-group preference.
@@ -995,6 +1041,143 @@ impl TourState {
                     action: Message::OpenSettings(tab),
                     capture: (capture_prefix.is_some() && tab == SettingsTab::General)
                         .then(|| format!("{}_settings.png", capture_prefix.unwrap_or("dark"))),
+                });
+            }
+        }
+        if std::env::var("MAGPIE_PHASE8_MODAL_TOUR").as_deref() == Ok("1") {
+            steps.clear();
+            let modals: Vec<(&str, Option<SettingsTab>, Option<View>, ModalKind)> = vec![
+                (
+                    "add_provider",
+                    None,
+                    Some(View::Providers),
+                    ModalKind::AddProvider,
+                ),
+                (
+                    "provider_detail",
+                    None,
+                    Some(View::Providers),
+                    ModalKind::ProviderDetail("openai".to_string()),
+                ),
+                (
+                    "command_palette",
+                    None,
+                    Some(View::Providers),
+                    ModalKind::CommandPalette,
+                ),
+                (
+                    "plugin_detail",
+                    None,
+                    Some(View::Plugins),
+                    ModalKind::PluginDetail("RSSHub".to_string()),
+                ),
+                ("new_group", None, Some(View::Groups), ModalKind::NewGroup),
+                (
+                    "group_market",
+                    None,
+                    Some(View::Groups),
+                    ModalKind::GroupMarket,
+                ),
+                (
+                    "agent_detail",
+                    None,
+                    Some(View::Agents),
+                    ModalKind::AgentDetail("Claude Code".to_string()),
+                ),
+                (
+                    "agents_manage",
+                    None,
+                    Some(View::Agents),
+                    ModalKind::AgentsManage,
+                ),
+                (
+                    "masking_demo",
+                    None,
+                    Some(View::Masking),
+                    ModalKind::MaskingDemo,
+                ),
+                (
+                    "accent_custom",
+                    Some(SettingsTab::General),
+                    None,
+                    ModalKind::AccentCustom,
+                ),
+                (
+                    "mcp_discover",
+                    None,
+                    Some(View::Library),
+                    ModalKind::McpDiscover,
+                ),
+                ("mcp_calls", None, Some(View::Library), ModalKind::McpDetail),
+                ("api_keys", None, Some(View::Gateway), ModalKind::ApiKeys),
+                (
+                    "import_artifact",
+                    None,
+                    Some(View::Artifacts),
+                    ModalKind::ImportArtifact,
+                ),
+                (
+                    "share_server",
+                    None,
+                    Some(View::Artifacts),
+                    ModalKind::ShareServer,
+                ),
+                (
+                    "session_detail",
+                    None,
+                    Some(View::Sessions),
+                    ModalKind::SessionDetail("none".to_string()),
+                ),
+                ("backup", None, Some(View::Library), ModalKind::Backup),
+                (
+                    "gateway_connect",
+                    None,
+                    Some(View::Gateway),
+                    ModalKind::GatewayConnect,
+                ),
+                (
+                    "settings_features",
+                    Some(SettingsTab::General),
+                    None,
+                    ModalKind::SettingsFeatures,
+                ),
+                (
+                    "plugin_uninstall",
+                    None,
+                    Some(View::Plugins),
+                    ModalKind::PluginUninstall("rsshub".to_string()),
+                ),
+            ];
+            for theme in [ThemePreference::Light, ThemePreference::Dark] {
+                let prefix = if theme == ThemePreference::Light {
+                    "light"
+                } else {
+                    "dark"
+                };
+                steps.push_back(TourStep {
+                    action: Message::ThemeChosen(theme),
+                    capture: None,
+                });
+                for (name, settings_tab, view, kind) in &modals {
+                    let action = if let Some(tab) = settings_tab {
+                        Message::OpenSettings(*tab)
+                    } else if let Some(view) = view {
+                        Message::Navigate(*view)
+                    } else {
+                        Message::CloseModal
+                    };
+                    steps.push_back(TourStep {
+                        action,
+                        capture: None,
+                    });
+                    steps.push_back(TourStep {
+                        action: Message::OpenModal(kind.clone()),
+                        capture: Some(format!("{prefix}_{name}.png")),
+                    });
+                }
+                steps.push_back(TourStep {
+                    action: Message::CloseModal,
+                    capture: None,
                 });
             }
         }
@@ -1411,6 +1594,54 @@ impl DesktopApp {
         self.refresh_data();
     }
 
+    fn start_icon_loads(&mut self) -> Task<Message> {
+        let Some(ui) = self.ui.as_mut() else {
+            return Task::none();
+        };
+        let mut urls: Vec<String> = Vec::new();
+        for plugin in ui.catalogs.plugins.iter().take(40) {
+            if let Some(url) = plugin.remote_icon_url.as_ref()
+                && !ui.catalogs.remote_icons.contains_key(url)
+                && !urls.contains(url)
+            {
+                urls.push(url.clone());
+            }
+            if urls.len() >= 6 {
+                break;
+            }
+        }
+        if urls.is_empty() {
+            return Task::none();
+        }
+        let config_dir = ui.config_dir.clone();
+        let tasks: Vec<Task<Message>> = urls
+            .into_iter()
+            .map(|url| {
+                Task::perform(
+                    fetch_plugin_icon(url, config_dir.clone()),
+                    |(url, result)| Message::IconFetched(url, result),
+                )
+            })
+            .collect();
+        Task::batch(tasks)
+    }
+
+    fn start_catalog_load(&mut self, force: bool) -> Task<Message> {
+        let Some(ui) = self.ui.as_mut() else {
+            return Task::none();
+        };
+        if ui.catalogs.loading {
+            return Task::none();
+        }
+        ui.catalogs.loading = true;
+        let config_dir = ui.config_dir.clone();
+        let mirror = ui.snapshot.settings.plugin_mirror;
+        Task::perform(
+            load_catalogs(config_dir, mirror, force),
+            Message::CatalogsLoaded,
+        )
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::InitTray => {
@@ -1425,6 +1656,167 @@ impl DesktopApp {
                 self.refresh_data();
                 Task::none()
             }
+            Message::LoadCatalogs => self.start_catalog_load(true),
+            Message::CatalogsLoaded(result) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.catalogs.apply(result);
+                }
+                self.start_icon_loads()
+            }
+            Message::IconFetched(url, result) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.catalogs.apply_icon(url, result);
+                }
+                Task::none()
+            }
+            Message::PluginsSourceChosen(index) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.plugins_source = index.min(3);
+                }
+                Task::none()
+            }
+            Message::PluginsSortChosen(index) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.plugins_sort = index.min(2);
+                }
+                Task::none()
+            }
+            Message::InstallFromMarket(target) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.install_draft = target.clone();
+                    ui.status = Some(format!("已填入安装目标：{target}"));
+                }
+                Task::none()
+            }
+            Message::OpenModal(kind) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.modal = Some(ModalState::new(kind));
+                }
+                Task::none()
+            }
+            Message::CloseModal => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.modal = None;
+                }
+                Task::none()
+            }
+            Message::ModalQueryChanged(value) => {
+                if let Some(modal) = self.ui.as_mut().and_then(|ui| ui.modal.as_mut()) {
+                    modal.query = value;
+                }
+                Task::none()
+            }
+            Message::ModalDraftChanged(value) => {
+                if let Some(modal) = self.ui.as_mut().and_then(|ui| ui.modal.as_mut()) {
+                    modal.draft = value;
+                }
+                Task::none()
+            }
+            Message::ModalSelect(index) => {
+                if let Some(modal) = self.ui.as_mut().and_then(|ui| ui.modal.as_mut()) {
+                    modal.selected = index;
+                }
+                Task::none()
+            }
+            Message::ModalSecondaryAction => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.status = Some("操作已就绪".to_string());
+                }
+                Task::none()
+            }
+            Message::ModalDangerAction => {
+                if let Some(ui) = self.ui.as_mut() {
+                    let label = ui
+                        .modal
+                        .as_ref()
+                        .map(|modal| match &modal.kind {
+                            ModalKind::PluginUninstall(name) => format!("已确认卸载 {name}"),
+                            ModalKind::ProviderDetail(_) => "已确认删除供应商".to_string(),
+                            ModalKind::SessionDetail(_) => "已确认删除会话".to_string(),
+                            ModalKind::ApiKeys => "已吊销密钥".to_string(),
+                            _ => "已确认".to_string(),
+                        })
+                        .unwrap_or_default();
+                    ui.status = Some(label);
+                    ui.modal = None;
+                }
+                Task::none()
+            }
+            Message::ModalPrimaryAction => {
+                let kind = self
+                    .ui
+                    .as_ref()
+                    .and_then(|ui| ui.modal.as_ref().map(|m| m.kind.clone()));
+                match kind {
+                    Some(ModalKind::AddProvider) => {
+                        let pending = self.ui.as_ref().and_then(|ui| {
+                            let modal = ui.modal.as_ref()?;
+                            let partners = ui.catalogs.filtered_partners(&modal.query);
+                            let preset = partners
+                                .get(modal.selected.min(partners.len().saturating_sub(1)))?;
+                            let base_url = if preset.chat.is_empty() {
+                                preset.anthropic.clone()
+                            } else {
+                                preset.chat.clone()
+                            };
+                            let models = ui.catalogs.models.models_for(&preset.name);
+                            let draft = ProviderDraft {
+                                id: preset.id.clone(),
+                                name: preset.name.clone(),
+                                base_url,
+                                models: if models.is_empty() {
+                                    "gpt-4o".to_string()
+                                } else {
+                                    models.into_iter().take(8).collect::<Vec<_>>().join(",")
+                                },
+                                key: modal.draft.clone(),
+                                editing: false,
+                            };
+                            Some((ui.config_dir.clone(), draft))
+                        });
+                        if let Some((config_dir, draft)) = pending {
+                            match save_provider_draft(&config_dir, &draft) {
+                                Ok(()) => {
+                                    if let Some(ui) = self.ui.as_mut() {
+                                        ui.modal = None;
+                                        ui.status = Some(format!("已保存供应商 {}", draft.name));
+                                    }
+                                    self.refresh_data();
+                                }
+                                Err(error) => {
+                                    if let Some(ui) = self.ui.as_mut() {
+                                        ui.status = Some(error);
+                                    }
+                                }
+                            }
+                        }
+                        Task::none()
+                    }
+                    Some(ModalKind::AccentCustom) => {
+                        let hex = self
+                            .ui
+                            .as_ref()
+                            .and_then(|ui| ui.modal.as_ref().map(|modal| modal.draft.clone()))
+                            .unwrap_or_else(|| "#4f46e5".to_string());
+                        if let Some(ui) = self.ui.as_mut() {
+                            ui.modal = None;
+                        }
+                        self.update(Message::AccentChosen(hex))
+                    }
+                    _ => {
+                        if let Some(ui) = self.ui.as_mut() {
+                            ui.modal = None;
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            Message::PaletteAction(action) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.modal = None;
+                }
+                self.update(*action)
+            }
             Message::PollRuntime => {
                 self.refresh_data();
                 Task::none()
@@ -1436,7 +1828,11 @@ impl DesktopApp {
                         self.refresh_data();
                     }
                 }
-                Task::none()
+                if matches!(view, View::Plugins | View::Providers) {
+                    self.start_catalog_load(false)
+                } else {
+                    Task::none()
+                }
             }
             Message::ToggleSidebar => {
                 if let Some(ui) = self.ui.as_mut() {
@@ -1802,7 +2198,7 @@ impl DesktopApp {
                     ui.snapshot.settings = settings;
                     self.refresh_data();
                 }
-                Task::none()
+                self.start_catalog_load(true)
             }
             Message::InstallDraftChanged(value) => {
                 if let Some(ui) = self.ui.as_mut() {
@@ -2208,11 +2604,17 @@ impl DesktopApp {
                     cycle.deadline = Some(Instant::now() + cycle.delay);
                     cycle.log("open_ready");
                 }
-                if self.tour.is_some() {
+                let load = if self.config.mode == DesktopMode::Gui {
+                    self.start_catalog_load(false)
+                } else {
+                    Task::none()
+                };
+                let tour_task = if self.tour.is_some() {
                     Task::done(Message::TourTick)
                 } else {
                     Task::none()
-                }
+                };
+                Task::batch([tour_task, load])
             }
             Message::CloseRequested(id) => {
                 let _report = self.close_ui();
@@ -2396,6 +2798,22 @@ impl DesktopApp {
             Subscription::run(tray_click_stream),
             Subscription::run(shutdown_signal_stream),
         ];
+        subscriptions.push(iced::keyboard::listen().filter_map(|event| match event {
+            iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Character(character),
+                modifiers,
+                ..
+            } if character.eq_ignore_ascii_case("k")
+                && (modifiers.command() || modifiers.control()) =>
+            {
+                Some(Message::OpenModal(ModalKind::CommandPalette))
+            }
+            iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            } => Some(Message::CloseModal),
+            _ => None,
+        }));
         if self.tray.is_none() {
             subscriptions
                 .push(iced::time::every(Duration::from_millis(20)).map(|_| Message::InitTray));
@@ -3013,10 +3431,18 @@ fn render_window(ui: &DesktopUiState, system_is_dark: bool) -> Element<'_, Messa
     )
     .width(Length::Fill)
     .height(Length::Fill);
-    row![sidebar, main]
+    let base: Element<'_, Message> = row![sidebar, main]
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .into();
+    if ui.modal.is_some() {
+        iced::widget::stack![base, modals::modal_overlay_view(ui, palette)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        base
+    }
 }
 
 fn nav_icon_name(view: View) -> &'static str {
@@ -3693,7 +4119,13 @@ fn topbar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message>
         .map(|handle| icon_button(handle, 14.0, Some(Message::Refresh), palette, false))
         .unwrap_or_else(|| space::horizontal().width(Length::Fixed(26.0)).into());
     let search_handle = svg::Handle::from_memory(crate::widgets::SEARCH_ICON.to_vec());
-    let search = icon_button(search_handle, 14.0, None, palette, false);
+    let search = icon_button(
+        search_handle,
+        14.0,
+        Some(Message::OpenModal(ModalKind::CommandPalette)),
+        palette,
+        false,
+    );
     let mut trailing: Vec<Element<'_, Message>> = Vec::new();
     if ui.settings_open {
         trailing.push(crate::widgets::search_input_pill(
@@ -3704,35 +4136,73 @@ fn topbar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message>
         ));
     } else if ui.view == View::Library {
         trailing.push(secondary_button("资源库文件夹", None, false, palette));
-        trailing.push(secondary_button("备份", None, false, palette));
+        trailing.push(secondary_button(
+            "备份",
+            Some(Message::OpenModal(ModalKind::Backup)),
+            false,
+            palette,
+        ));
     }
     trailing.push(sync);
     trailing.push(search);
 
-    let mut top_row = row![].spacing(8).align_y(Alignment::Center);
-    if ui.sidebar_collapsed
-        && let Some(handle) = ui.icons.peek_nav("toggle")
-    {
-        top_row = top_row.push(icon_button(
-            handle,
-            15.0,
-            Some(Message::ToggleSidebar),
-            palette,
-            false,
-        ));
+    let collapsed = ui.sidebar_collapsed;
+    let mut top_row = row![].spacing(0).align_y(Alignment::Center);
+    if collapsed {
+        let toggle_handle = ui
+            .icons
+            .peek_nav("toggle-empty")
+            .or_else(|| ui.icons.peek_nav("toggle"));
+        if let Some(handle) = toggle_handle {
+            top_row = top_row.push(icon_button(
+                handle,
+                15.0,
+                Some(Message::ToggleSidebar),
+                palette,
+                false,
+            ));
+        }
+        top_row = top_row
+            .push(space::horizontal().width(Length::Fixed(8.0)))
+            .push(nav_svg(ui, "bird", 18.0, palette.fg))
+            .push(space::horizontal().width(Length::Fixed(7.0)))
+            .push(
+                container(
+                    text("magpie")
+                        .size(13.5)
+                        .line_height(1.15)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        })
+                        .color(color(palette.fg)),
+                )
+                .padding(Padding {
+                    top: 2.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+            )
+            .push(space::horizontal().width(Length::Fixed(10.0)))
+            .push(crumb);
+    } else {
+        top_row = top_row.push(crumb);
     }
-    top_row = top_row.push(crumb).push(space::horizontal());
+    top_row = top_row.push(space::horizontal());
     for item in trailing {
         top_row = top_row.push(item);
     }
+    let bar_height = if collapsed { 50.0 } else { TOPBAR_HEIGHT };
+    let bar_left = if collapsed { 96.0 } else { 20.0 };
     container(column![
         container(top_row.padding(Padding {
             top: 2.0,
             right: 10.0,
             bottom: 0.0,
-            left: 14.0,
+            left: bar_left,
         }))
-        .height(Length::Fixed(TOPBAR_HEIGHT))
+        .height(Length::Fixed(bar_height))
         .width(Length::Fill)
         .align_y(Alignment::Center),
         container(space::vertical().height(1.0))
