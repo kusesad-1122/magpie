@@ -11,6 +11,7 @@ mod phase1;
 mod phase2;
 mod phase3;
 mod phase4;
+mod quality_gate;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -233,6 +234,27 @@ enum Commands {
         /// Isolated config directory (or set MAGPIE_CONFIG_DIR).
         #[arg(long)]
         config_dir: Option<PathBuf>,
+    },
+    /// Run format, clippy and workspace tests as one local quality gate.
+    LocalGate {
+        /// Repository root or cargo workspace directory.
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+    },
+    /// Validate a packaged bundle, its checksums and isolated memory metrics.
+    VerifyPackage {
+        /// Distribution directory containing MagpieRS.app and SHA256SUMS.
+        #[arg(long)]
+        dist: PathBuf,
+        /// Expected bundle short version.
+        #[arg(long, default_value = "0.1.0")]
+        version: String,
+        /// Expected executable architecture label.
+        #[arg(long, default_value = "x86_64")]
+        arch: String,
+        /// Optional JSON output from the isolated memory probe.
+        #[arg(long)]
+        metrics: Option<PathBuf>,
     },
 }
 
@@ -596,6 +618,33 @@ fn run(command: Commands) -> AppResult<ExitCode> {
             ))
         }
         Commands::Lifecycle { command } => run_lifecycle(command),
+        Commands::LocalGate { workspace } => {
+            let report = quality_gate::run_local_gate(&workspace);
+            println!("workspace: {}", report.workspace.display());
+            for step in &report.steps {
+                println!(
+                    "{} {}: {}",
+                    if step.passed { "PASS" } else { "FAIL" },
+                    step.name,
+                    step.command
+                );
+                if !step.passed {
+                    println!("  {}", step.summary);
+                }
+            }
+            println!("failures: {}", report.failures().count());
+            if report.passed() {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(1))
+            }
+        }
+        Commands::VerifyPackage {
+            dist,
+            version,
+            arch,
+            metrics,
+        } => cmd_verify_package(&dist, &version, &arch, metrics.as_deref()),
     }
 }
 
@@ -939,6 +988,101 @@ fn cmd_secret_scan(root: &Path, paths: &[PathBuf]) -> AppResult<ExitCode> {
             findings.len(),
             path_findings.len()
         );
+        Ok(ExitCode::from(1))
+    }
+}
+
+fn parse_mem_mib(sample: &serde_json::Value) -> Option<f64> {
+    if let Some(text) = sample.get("top_mem").and_then(serde_json::Value::as_str) {
+        let trimmed = text.trim();
+        if let Some(value) = trimmed.strip_suffix('M')
+            && let Ok(parsed) = value.parse::<f64>()
+        {
+            return Some(parsed);
+        }
+        if let Some(value) = trimmed.strip_suffix('K')
+            && let Ok(parsed) = value.parse::<f64>()
+        {
+            return Some(parsed / 1024.0);
+        }
+    }
+    sample.get("ps_rss_mib").and_then(serde_json::Value::as_f64)
+}
+
+fn max_sample_mem_mib(samples: &serde_json::Value) -> f64 {
+    samples
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(parse_mem_mib)
+                .fold(0.0_f64, f64::max)
+        })
+        .unwrap_or(0.0)
+}
+
+fn cmd_verify_package(
+    dist: &Path,
+    version: &str,
+    arch: &str,
+    metrics: Option<&Path>,
+) -> AppResult<ExitCode> {
+    let mut fixture = magpie_core::PackageFixture::new(dist, version, arch);
+    if let Some(path) = metrics {
+        let raw = fs::read_to_string(path)?;
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        fixture.tray_mem_mib = value.get("tray").map(max_sample_mem_mib).unwrap_or(0.0);
+        fixture.gui_mem_mib = value.get("gui").map(max_sample_mem_mib).unwrap_or(0.0).max(
+            value
+                .get("modal_tour")
+                .map(max_sample_mem_mib)
+                .unwrap_or(0.0),
+        );
+        fixture.web_mem_mib = value.get("web").and_then(parse_mem_mib).unwrap_or(0.0);
+        let vram_delta = ["gui_vram_delta", "modal_vram_delta"]
+            .iter()
+            .filter_map(|key| value.get(*key).and_then(serde_json::Value::as_i64))
+            .filter(|delta| *delta > 0)
+            .max()
+            .unwrap_or(0);
+        fixture.vram_delta_bytes = vram_delta;
+        let mut webkit_children = 0usize;
+        for key in ["tray", "gui", "modal_tour"] {
+            if let Some(rows) = value.get(key).and_then(serde_json::Value::as_array) {
+                for row in rows {
+                    let children = row
+                        .get("webkit_children")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    webkit_children = webkit_children.max(children);
+                }
+            }
+        }
+        if let Some(web) = value.get("web") {
+            let children = web
+                .get("webkit_children")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize;
+            webkit_children = webkit_children.max(children);
+        }
+        fixture.observed_webkit_children = webkit_children;
+        fixture.ports_free = value
+            .get("ports_free_after")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    }
+    let report = magpie_core::verify_package_and_memory(&fixture);
+    for check in &report.checks {
+        println!(
+            "{} {}: {}",
+            if check.passed { "PASS" } else { "FAIL" },
+            check.name,
+            check.detail
+        );
+    }
+    println!("binary_bytes: {}", report.binary_bytes);
+    if report.ok() {
+        Ok(ExitCode::SUCCESS)
+    } else {
         Ok(ExitCode::from(1))
     }
 }

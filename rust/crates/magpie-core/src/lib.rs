@@ -12,6 +12,7 @@ pub mod git_state;
 pub mod go_inventory;
 pub mod library;
 pub mod logins;
+pub mod package_verify;
 pub mod plugins;
 pub mod providers;
 pub mod secret_scan;
@@ -31,6 +32,10 @@ pub use git_state::{GitError, GitRemote, RepoState, verify_repo_state};
 pub use go_inventory::{GoPackage, list_go_packages};
 pub use library::{LibraryConfig, load_library};
 pub use logins::{SavedLogin, load_logins};
+pub use package_verify::{
+    MAX_BINARY_BYTES, MAX_GUI_MEMORY_MIB, MAX_TRAY_MEMORY_MIB, MAX_WEB_MEMORY_MIB, PackageFixture,
+    ValidationCheck, ValidationReport, verify_package_and_memory,
+};
 pub use plugins::{PluginEntry, PluginsConfig, load_plugins};
 pub use providers::{Provider, ProvidersConfig, RoutingGroup, load_providers, save_providers};
 pub use secret_scan::{SecretFinding, SecretRule, default_rules, scan_secrets};

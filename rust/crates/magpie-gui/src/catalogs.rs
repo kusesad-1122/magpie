@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use iced::widget::svg;
 use magpie_core::catalog::{
-    CatalogClient, DEFAULT_CATALOG_TTL, MODELS_DEV_URL, PARTNERS_URL, PLUGINS_TAGGED_SOURCES,
+    CatalogClient, DEFAULT_CATALOG_TTL, MODELS_DEV_URL, NPM_DOWNLOADS, PARTNERS_URL,
+    PLUGINS_TAGGED_SOURCES, fetch_npm_advisories, npm_package_url, plugin_readme_urls,
 };
 use magpie_core::resolve_cache_dir;
 use serde::Deserialize;
@@ -874,6 +875,27 @@ fn embedded_library_market() -> LibraryMarket {
     }
 }
 
+/// Asynchronously fetched plugin README / npm metadata / advisories.
+#[derive(Clone, Debug, Default)]
+pub struct PluginExtras {
+    /// Whether the fetch is still running.
+    pub loading: bool,
+    /// Official README text (bounded to 12k chars).
+    pub readme: String,
+    /// Final README source URL.
+    pub readme_source: String,
+    /// npm last-week downloads when available.
+    pub downloads: Option<u64>,
+    /// npm `dist-tags.latest` when available.
+    pub npm_version: Option<String>,
+    /// Number of npm security advisories for the installed version.
+    pub advisories: usize,
+    /// First advisory summary (`severity: title`).
+    pub advisory_text: String,
+    /// Non-fatal fetch warning.
+    pub error: Option<String>,
+}
+
 /// One successful plugin-catalog load.
 #[derive(Clone, Debug)]
 pub struct PluginFetch {
@@ -905,7 +927,7 @@ pub struct CatalogLoadResult {
 }
 
 /// GUI-owned catalog state.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CatalogState {
     /// Whether a load has finished at least once.
     pub loaded: bool,
@@ -931,6 +953,30 @@ pub struct CatalogState {
     pub warning: Option<String>,
     /// Lazily fetched remote icons keyed by their proxied source URL.
     pub remote_icons: BTreeMap<String, Vec<u8>>,
+    /// On-demand plugin README / npm metadata keyed by plugin name.
+    pub plugin_extras: BTreeMap<String, PluginExtras>,
+}
+
+impl Default for CatalogState {
+    fn default() -> Self {
+        // Seed the UI with offline built-ins so the Add Provider sheet and
+        // models.dev completions render before any network fetch finishes.
+        Self {
+            loaded: false,
+            loading: false,
+            plugins: Vec::new(),
+            plugins_source: String::new(),
+            plugins_from_cache: false,
+            plugins_error: None,
+            partners: builtin_presets(),
+            models: bundled_models_catalog().unwrap_or_default(),
+            models_bundled: true,
+            library: embedded_library_market(),
+            warning: None,
+            remote_icons: BTreeMap::new(),
+            plugin_extras: BTreeMap::new(),
+        }
+    }
 }
 
 impl CatalogState {
@@ -1067,6 +1113,96 @@ async fn load_models(client: &CatalogClient) -> Result<ModelsCatalog, String> {
     parse_models_json(&catalog.body)
 }
 
+/// Fetch official README, npm registry/downloads and security advisories for
+/// one plugin on demand. Honors `chinaMirror` for npm endpoints.
+pub async fn fetch_plugin_extras(
+    config_dir: PathBuf,
+    china_mirror: bool,
+    key: String,
+    name: String,
+    package: String,
+    version: String,
+) -> (String, PluginExtras) {
+    let cache_dir = resolve_cache_dir(&config_dir);
+    let client =
+        CatalogClient::new(cache_dir.clone(), DEFAULT_CATALOG_TTL).with_china_mirror(china_mirror);
+    let mut extras = PluginExtras::default();
+    let mut errors: Vec<String> = Vec::new();
+    let readme_name = if package.is_empty() {
+        name.clone()
+    } else {
+        package.clone()
+    };
+    for url in plugin_readme_urls(&readme_name) {
+        match client.fetch_text(&url).await {
+            Ok(text) if !text.trim().is_empty() => {
+                extras.readme = text.chars().take(12_000).collect();
+                extras.readme_source = url;
+                break;
+            }
+            Ok(_) => {}
+            Err(error) => errors.push(format!("README: {error}")),
+        }
+    }
+    if !package.is_empty() {
+        let registry = client.npm_registry();
+        let metadata_url = format!("{}/latest", npm_package_url(registry, &package));
+        match client.fetch_json(&[&metadata_url]).await {
+            Ok(catalog) => {
+                if let Ok(value) = catalog.value() {
+                    extras.npm_version = value
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    if extras.readme.is_empty()
+                        && let Some(description) = value.get("description").and_then(Value::as_str)
+                    {
+                        extras.readme = description.to_string();
+                    }
+                }
+            }
+            Err(error) => errors.push(format!("npm 注册表: {error}")),
+        }
+        let downloads_url = format!("{NPM_DOWNLOADS}/downloads/point/last-week/{package}");
+        match client.fetch_json(&[&downloads_url]).await {
+            Ok(catalog) => {
+                if let Ok(value) = catalog.value() {
+                    extras.downloads = value.get("downloads").and_then(Value::as_u64);
+                }
+            }
+            Err(error) => errors.push(format!("npm 下载量: {error}")),
+        }
+        let advisory_version = extras.npm_version.clone().unwrap_or(version);
+        if !advisory_version.is_empty() {
+            match fetch_npm_advisories(
+                &[(package.clone(), vec![advisory_version])],
+                &cache_dir,
+                DEFAULT_CATALOG_TTL,
+            )
+            .await
+            {
+                Ok(value) => {
+                    let list = value.get(&package).and_then(Value::as_array);
+                    extras.advisories = list.map(Vec::len).unwrap_or(0);
+                    if let Some(first) = list.and_then(|items| items.first()) {
+                        let severity = first
+                            .get("severity")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let title = first.get("title").and_then(Value::as_str).unwrap_or("");
+                        extras.advisory_text = format!("{severity}: {title}");
+                    }
+                }
+                Err(error) => errors.push(format!("npm 安全公告: {error}")),
+            }
+        }
+    }
+    if !errors.is_empty() {
+        extras.error = Some(errors.join(" · "));
+    }
+    (key, extras)
+}
+
 /// Lazily fetch one remote plugin icon through the official proxy.
 pub async fn fetch_plugin_icon(
     url: String,
@@ -1174,6 +1310,13 @@ mod tests {
         let models = bundled_models_catalog().expect("bundled");
         assert!(models.providers.len() > 100);
         assert!(models.model_count() > 500);
+    }
+
+    #[test]
+    fn catalog_state_default_exposes_builtin_presets_and_models() {
+        let state = CatalogState::default();
+        assert!(state.filtered_partners("").len() >= 9);
+        assert!(state.models.model_count() > 500);
     }
 
     #[test]

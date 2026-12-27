@@ -48,13 +48,29 @@ pub struct PixelOffset {
     pub within_tolerance: bool,
 }
 
-fn region_ink_centroid(image: &image::RgbaImage, region: Rect) -> (f32, f32) {
+/// Ink statistics measured inside one screenshot region.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionInk {
+    /// Ink centroid in absolute image coordinates, or the region centre when
+    /// no discernible ink is present.
+    pub centroid: (f32, f32),
+    /// Number of pixels counted as ink.
+    pub ink_pixels: u32,
+    /// Whether at least eight ink pixels were found.
+    pub has_ink: bool,
+}
+
+fn region_ink_metrics(image: &image::RgbaImage, region: Rect) -> RegionInk {
     let x0 = region.x.min(image.width());
     let y0 = region.y.min(image.height());
     let x1 = (region.x.saturating_add(region.width)).min(image.width());
     let y1 = (region.y.saturating_add(region.height)).min(image.height());
     if x1 <= x0 || y1 <= y0 {
-        return (region.x as f32, region.y as f32);
+        return RegionInk {
+            centroid: (region.x as f32, region.y as f32),
+            ink_pixels: 0,
+            has_ink: false,
+        };
     }
     // Background estimate: mean colour of the region's border pixels.
     let mut border = [0f64; 4];
@@ -96,14 +112,49 @@ fn region_ink_centroid(image: &image::RgbaImage, region: Rect) -> (f32, f32) {
             }
         }
     }
-    if count < 8.0 {
-        // No discernible ink: fall back to the region centre.
-        return (
+    let has_ink = count >= 8.0;
+    let centroid = if has_ink {
+        ((sum_x / count) as f32, (sum_y / count) as f32)
+    } else {
+        (
             x0 as f32 + (x1 - x0) as f32 / 2.0,
             y0 as f32 + (y1 - y0) as f32 / 2.0,
-        );
+        )
+    };
+    RegionInk {
+        centroid,
+        ink_pixels: count as u32,
+        has_ink,
     }
-    ((sum_x / count) as f32, (sum_y / count) as f32)
+}
+
+fn region_ink_centroid(image: &image::RgbaImage, region: Rect) -> (f32, f32) {
+    region_ink_metrics(image, region).centroid
+}
+
+/// Measure the ink ratio of a whole image. Used by acceptance tooling to
+/// reject blank or near-empty screenshots before pixel alignment.
+pub fn image_ink_ratio(image: &image::RgbaImage) -> f32 {
+    let total = u64::from(image.width()) * u64::from(image.height());
+    if total == 0 {
+        return 0.0;
+    }
+    let metrics = region_ink_metrics(image, Rect::new(0, 0, image.width(), image.height()));
+    metrics.ink_pixels as f32 / total as f32
+}
+
+/// Whether an entire screenshot is blank: no discernible ink, or less than
+/// 0.1% of pixels differing from the background border.
+pub fn image_is_blank(image: &image::RgbaImage) -> bool {
+    !region_ink_metrics(image, Rect::new(0, 0, image.width(), image.height())).has_ink
+        || image_ink_ratio(image) < 0.001
+}
+
+/// Load a screenshot from disk and report whether it is blank.
+pub fn screenshot_is_blank(path: &Path) -> bool {
+    image::open(path)
+        .map(|image| image_is_blank(&image.to_rgba8()))
+        .unwrap_or(true)
 }
 
 /// Measure the horizontal and vertical pixel offset between matching elements
@@ -185,6 +236,26 @@ mod tests {
             }
         }
         img.save(path).expect("save fixture");
+    }
+
+    #[test]
+    fn blank_screenshot_detection_rejects_uniform_image_and_accepts_ink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blank_path = dir.path().join("blank.png");
+        let ink_path = dir.path().join("ink.png");
+        image::RgbaImage::from_pixel(64, 48, image::Rgba([244, 244, 246, 255]))
+            .save(&blank_path)
+            .expect("save blank");
+        block_image(&ink_path, 10, 10);
+        assert!(image_is_blank(
+            &image::open(&blank_path).expect("open blank").to_rgba8()
+        ));
+        assert!(screenshot_is_blank(&blank_path));
+        let ink = image::open(&ink_path).expect("open ink").to_rgba8();
+        assert!(!image_is_blank(&ink));
+        assert!(image_ink_ratio(&ink) > 0.01);
+        assert!(!screenshot_is_blank(&ink_path));
+        assert!(screenshot_is_blank(&dir.path().join("missing.png")));
     }
 
     #[test]

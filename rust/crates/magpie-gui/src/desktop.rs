@@ -17,7 +17,10 @@ use magpie_core::load_settings;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::catalogs::{CatalogLoadResult, CatalogState, fetch_plugin_icon, load_catalogs};
+use crate::catalogs::{
+    CatalogLoadResult, CatalogState, PluginExtras, fetch_plugin_extras, fetch_plugin_icon,
+    load_catalogs,
+};
 use crate::design_tokens::{SemanticPalette, ThemePreference, iced_color};
 use crate::desktop_backend::{
     DataSnapshot, GroupDraft, GroupRow, PluginRow, ProviderDraft, ProviderRow, RuntimeController,
@@ -785,6 +788,8 @@ pub enum Message {
     PaletteAction(Box<Message>),
     /// Result of a lazy remote icon fetch.
     IconFetched(String, Result<Vec<u8>, String>),
+    /// Result of an on-demand plugin README/npm metadata fetch.
+    PluginExtrasLoaded(String, PluginExtras),
     /// Persist the chosen accent colour.
     AccentChosen(String),
     /// Persist the automatic routing-group preference.
@@ -979,6 +984,7 @@ struct TourState {
     steps: std::collections::VecDeque<TourStep>,
     pending_capture: Option<String>,
     in_flight: Option<String>,
+    settle_ticks: u8,
     complete: bool,
     log: Vec<String>,
 }
@@ -1186,6 +1192,7 @@ impl TourState {
             steps,
             pending_capture: None,
             in_flight: None,
+            settle_ticks: 0,
             complete: false,
             log: Vec::new(),
         }
@@ -1669,6 +1676,12 @@ impl DesktopApp {
                 }
                 Task::none()
             }
+            Message::PluginExtrasLoaded(key, extras) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.catalogs.plugin_extras.insert(key, extras);
+                }
+                Task::none()
+            }
             Message::PluginsSourceChosen(index) => {
                 if let Some(ui) = self.ui.as_mut() {
                     ui.plugins_source = index.min(3);
@@ -1689,10 +1702,41 @@ impl DesktopApp {
                 Task::none()
             }
             Message::OpenModal(kind) => {
+                let mut task = Task::none();
                 if let Some(ui) = self.ui.as_mut() {
+                    if let ModalKind::PluginDetail(name) = &kind {
+                        let plugin = ui
+                            .catalogs
+                            .plugins
+                            .iter()
+                            .find(|plugin| plugin.name == *name || plugin.package == *name);
+                        let package = plugin.map(|item| item.package.clone()).unwrap_or_default();
+                        let version = plugin.map(|item| item.version.clone()).unwrap_or_default();
+                        let config_dir = ui.config_dir.clone();
+                        let mirror = ui.snapshot.settings.plugin_mirror;
+                        let key = name.clone();
+                        ui.catalogs.plugin_extras.insert(
+                            key.clone(),
+                            PluginExtras {
+                                loading: true,
+                                ..PluginExtras::default()
+                            },
+                        );
+                        task = Task::perform(
+                            fetch_plugin_extras(
+                                config_dir,
+                                mirror,
+                                key.clone(),
+                                name.clone(),
+                                package,
+                                version,
+                            ),
+                            |(key, extras)| Message::PluginExtrasLoaded(key, extras),
+                        );
+                    }
                     ui.modal = Some(ModalState::new(kind));
                 }
-                Task::none()
+                task
             }
             Message::CloseModal => {
                 if let Some(ui) = self.ui.as_mut() {
@@ -2715,9 +2759,15 @@ impl DesktopApp {
                         shot.rgba.to_vec(),
                     )
                     .ok_or_else(|| "截图缓冲区大小不一致".to_string())
-                    .and_then(|image| image.save(&path).map_err(|error| error.to_string()));
+                    .and_then(|image| {
+                        let blank = crate::pixel_align::image_is_blank(&image);
+                        image
+                            .save(&path)
+                            .map(|()| blank)
+                            .map_err(|error| error.to_string())
+                    });
                     match result {
-                        Ok(()) => tour.log.push(format!("{name} {dimensions}")),
+                        Ok(blank) => tour.log.push(format!("{name} {dimensions} blank={blank}")),
                         Err(error) => tour.log.push(format!("{name} error={error}")),
                     }
                     tour.write_log();
@@ -2878,10 +2928,16 @@ impl DesktopApp {
         if tour.complete || tour.in_flight.is_some() {
             return Task::none();
         }
-        if let Some(name) = tour.pending_capture.take() {
-            tour.in_flight = Some(name);
-            // Reject any capture name that could escape the scratch shots dir.
-            return window::screenshot(window_id).map(Message::ShotReady);
+        if tour.pending_capture.is_some() {
+            if tour.settle_ticks > 0 {
+                tour.settle_ticks -= 1;
+                return Task::none();
+            }
+            if let Some(name) = tour.pending_capture.take() {
+                tour.in_flight = Some(name);
+                // Reject any capture name that could escape the scratch shots dir.
+                return window::screenshot(window_id).map(Message::ShotReady);
+            }
         }
         let Some(step) = tour.steps.pop_front() else {
             tour.complete = true;
@@ -2894,6 +2950,12 @@ impl DesktopApp {
             return Task::none();
         };
         tour.pending_capture = step.capture;
+        if tour.pending_capture.is_some() {
+            // Let the new page/modal paint at least a few frames before
+            // grabbing the window screenshot; the first modal capture used
+            // to race the first text/modal frame and came out blank.
+            tour.settle_ticks = 3;
+        }
         self.update(step.action)
     }
 

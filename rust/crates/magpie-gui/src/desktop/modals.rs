@@ -371,162 +371,287 @@ fn add_provider_modal<'a>(
         .unwrap_or("");
     let selected = ui.modal.as_ref().map(|modal| modal.selected).unwrap_or(0);
     let partners = ui.catalogs.filtered_partners(query);
-    let mut list = column![].spacing(0);
-    for (index, preset) in partners.iter().take(12).enumerate() {
-        if index > 0 {
-            list = list.push(divider(palette));
-        }
-        let active = index == selected.min(partners.len().saturating_sub(1));
-        let button = button(
-            row![
-                dot(preset.name.clone(), palette),
-                column![
-                    text(preset.name.clone())
-                        .size(12.5)
-                        .color(color(palette.fg)),
-                    text(if preset.notes.is_empty() {
-                        preset.id.clone()
-                    } else {
-                        preset.notes.clone()
-                    })
-                    .size(10.5)
-                    .color(color(palette.muted)),
+    let selected_index = if partners.is_empty() {
+        0
+    } else {
+        selected.min(partners.len() - 1)
+    };
+    let provider_count = ui.snapshot.providers.len();
+    let official_count = partners
+        .iter()
+        .filter(|preset| preset.origin == "official")
+        .count();
+    let builtin_count = partners.len().saturating_sub(official_count);
+    let origin_summary = if official_count > 0 {
+        format!("官方 {official_count} + 预置 {builtin_count}")
+    } else {
+        format!("预置 {builtin_count}")
+    };
+
+    let mut grid = column![].spacing(6).width(Length::Fill);
+    for (chunk_index, chunk) in partners.chunks(5).enumerate() {
+        let mut grid_row = row![].spacing(6).width(Length::Fill);
+        for (column_index, preset) in chunk.iter().enumerate() {
+            let index = chunk_index * 5 + column_index;
+            let active = index == selected_index;
+            let note = if preset.notes.is_empty() {
+                preset.id.clone()
+            } else {
+                preset.notes.clone()
+            };
+            let note_short: String = note.chars().take(18).collect();
+            let tile = button(
+                row![
+                    dot(preset.name.clone(), palette),
+                    column![
+                        text(preset.name.clone())
+                            .size(11.5)
+                            .color(color(palette.fg)),
+                        text(note_short).size(9.5).color(color(palette.muted)),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
                 ]
-                .spacing(1)
+                .spacing(5)
+                .align_y(Alignment::Center)
                 .width(Length::Fill),
-                if active {
-                    Element::from(modal_badge(
-                        "已选择",
-                        palette.accent,
-                        palette.accent_soft,
-                        palette,
-                    ))
-                } else {
-                    Element::from(modal_badge(
-                        if preset.origin == "official" {
-                            "官方"
-                        } else {
-                            "预置"
-                        },
-                        palette.muted,
-                        palette.pill,
-                        palette,
-                    ))
-                },
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .padding(Padding::from([6.0, 4.0]))
-        .on_press(Message::ModalSelect(index))
+            )
+            .padding(Padding::from([5.0, 6.0]))
+            .width(Length::FillPortion(1))
+            .on_press(Message::ModalSelect(index))
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(color(if active {
+                        palette.accent_soft
+                    } else if hovered {
+                        palette.pill
+                    } else {
+                        palette.card
+                    }))),
+                    text_color: color(palette.fg),
+                    border: Border {
+                        color: color(if active { palette.accent } else { palette.line }),
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }
+            });
+            grid_row = grid_row.push(tile);
+        }
+        for _ in chunk.len()..5 {
+            grid_row = grid_row.push(space::horizontal().width(Length::FillPortion(1)));
+        }
+        grid = grid.push(grid_row);
+    }
+    if partners.is_empty() {
+        grid = grid.push(
+            container(
+                text("未找到匹配的供应商，可使用 + 自定义供应商")
+                    .size(11.5)
+                    .color(color(palette.muted)),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding::from([24.0, 12.0])),
+        );
+    }
+
+    let mut back_row = row![text("‹ 返回已添加").size(11.5).color(color(palette.fg))]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    if provider_count > 0 {
+        back_row = back_row.push(modal_badge(
+            provider_count.to_string(),
+            palette.muted,
+            palette.pill,
+            palette,
+        ));
+    }
+    let back = button(back_row)
+        .padding(Padding::from([4.0, 8.0]))
+        .on_press(Message::CloseModal)
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: if active || hovered {
+                background: if hovered {
                     Some(Background::Color(color(palette.pill)))
                 } else {
                     None
                 },
                 text_color: color(palette.fg),
                 border: Border {
-                    radius: 8.0.into(),
+                    radius: 7.0.into(),
                     ..Border::default()
                 },
                 ..button::Style::default()
             }
         });
-        list = list.push(button);
-    }
-    let selected_preset = partners
-        .get(selected.min(partners.len().saturating_sub(1)))
-        .copied();
+
+    let header = row![
+        back,
+        space::horizontal(),
+        modal_badge(origin_summary, palette.muted, palette.pill, palette),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let search = modal_input(
+        "查找供应商，或粘贴地址和密钥…",
+        query,
+        Message::ModalQueryChanged,
+        palette,
+    );
+    let actions = row![
+        secondary_button(
+            "+ 自定义供应商",
+            Some(Message::ModalSecondaryAction),
+            false,
+            palette,
+        ),
+        secondary_button("导入…", Some(Message::ModalSecondaryAction), false, palette),
+        space::horizontal(),
+        text(format!("{} 个匹配", partners.len()))
+            .size(10.5)
+            .color(color(palette.faint)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    let section = row![
+        text("订阅")
+            .size(12.5)
+            .font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..Font::DEFAULT
+            })
+            .color(color(palette.fg)),
+        text("登录即可，无需密钥")
+            .size(10.5)
+            .color(color(palette.muted)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
     let protocol_labels = vec![
-        "Chat".to_string(),
+        "OpenAI 兼容".to_string(),
         "Responses".to_string(),
         "Anthropic".to_string(),
         "Gemini".to_string(),
     ];
-    let mut right = column![
-        field_row(
-            "搜索官方合作伙伴 / 预置供应商",
-            modal_input(
-                "OpenAI、Anthropic、Kimi、Ollama…",
-                query,
-                Message::ModalQueryChanged,
-                palette
-            ),
-            palette,
-        ),
-        scrollable(list).height(Length::Fixed(196.0)),
-        divider(palette),
-        segmented_control(
-            &protocol_labels,
-            Some(selected % 4),
-            Message::ModalSelect,
-            palette
-        ),
-    ]
-    .spacing(8);
-    if let Some(preset) = selected_preset {
-        let base_url = if preset.chat.is_empty() {
-            preset.anthropic.clone()
-        } else {
-            preset.chat.clone()
-        };
-        right = right.push(field_row(
-            "接口地址",
-            container(
-                text(base_url)
-                    .size(12.0)
-                    .font(Font::MONOSPACE)
-                    .color(color(palette.fg)),
+    let selected_preset = partners.get(selected_index).copied();
+    let (selected_name, base_url, models) = match selected_preset {
+        Some(preset) => {
+            let base = if preset.chat.is_empty() {
+                preset.anthropic.clone()
+            } else {
+                preset.chat.clone()
+            };
+            (
+                preset.name.clone(),
+                base,
+                ui.catalogs.models.models_for(&preset.name),
             )
-            .width(Length::Fill)
-            .padding(Padding::from([7.0, 10.0]))
-            .style(pill_style(palette, palette.card_2, palette.line))
-            .into(),
-            palette,
-        ));
-        let models = ui.catalogs.models.models_for(&preset.name);
-        let mut model_row = row![].spacing(5).align_y(Alignment::Center);
-        for model in models.iter().take(4) {
-            model_row = model_row.push(modal_badge(
-                model.clone(),
-                palette.fg_2,
-                palette.pill,
-                palette,
-            ));
         }
-        if models.is_empty() {
-            model_row = model_row.push(
-                text("models.dev 暂无匹配模型")
-                    .size(10.5)
-                    .color(color(palette.faint)),
-            );
-        }
-        right = right.push(field_row(
-            "models.dev 自动补全模型",
-            model_row.into(),
+        None => (
+            "自定义供应商".to_string(),
+            "https://…".to_string(),
+            Vec::new(),
+        ),
+    };
+    let mut model_row = row![].spacing(5).align_y(Alignment::Center);
+    for model in models.iter().take(4) {
+        model_row = model_row.push(modal_badge(
+            model.clone(),
+            palette.fg_2,
+            palette.pill,
             palette,
         ));
     }
-    right = right.push(field_row(
-        "API 密钥（只保存到本机配置，绝不上传）",
-        modal_input("sk-…", draft, Message::ModalDraftChanged, palette),
-        palette,
-    ));
-    let body = row![
-        column![
-            text("官方合作伙伴与预置")
-                .size(12.0)
-                .color(color(palette.fg))
+    if models.is_empty() {
+        model_row = model_row.push(
+            text("models.dev 暂无匹配模型")
+                .size(10.5)
+                .color(color(palette.faint)),
+        );
+    }
+    let detail = column![
+        row![
+            text("已选择").size(11.0).color(color(palette.muted)),
+            text(selected_name)
+                .size(12.5)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .color(color(palette.fg)),
+            space::horizontal(),
+            modal_badge(
+                "models.dev 模型补全",
+                palette.accent,
+                palette.accent_soft,
+                palette,
+            ),
         ]
-        .width(Length::Fixed(280.0))
-        .spacing(6),
-        right.width(Length::Fill),
+        .spacing(6)
+        .align_y(Alignment::Center),
+        row![
+            column![field_row(
+                "接口地址",
+                container(
+                    text(base_url)
+                        .size(11.5)
+                        .font(Font::MONOSPACE)
+                        .color(color(palette.fg)),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([6.0, 9.0]))
+                .style(pill_style(palette, palette.card_2, palette.line))
+                .into(),
+                palette,
+            )]
+            .width(Length::FillPortion(1)),
+            column![field_row(
+                "API 密钥（只保存到本机配置，绝不上传）",
+                modal_input("sk-…", draft, Message::ModalDraftChanged, palette),
+                palette,
+            )]
+            .width(Length::FillPortion(1)),
+        ]
+        .spacing(10),
+        row![
+            column![
+                text("协议").size(10.5).color(color(palette.muted)),
+                segmented_control(
+                    &protocol_labels,
+                    Some(selected_index % 4),
+                    Message::ModalSelect,
+                    palette,
+                ),
+            ]
+            .spacing(3)
+            .width(Length::FillPortion(1)),
+            column![field_row(
+                "models.dev 自动补全模型",
+                model_row.into(),
+                palette,
+            )]
+            .width(Length::FillPortion(1)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Start),
     ]
-    .spacing(14);
+    .spacing(8);
+
+    let body = column![
+        header,
+        search,
+        actions,
+        section,
+        scrollable(grid).height(Length::Fixed(142.0)),
+        divider(palette),
+        detail,
+    ]
+    .spacing(8);
     let bar = footer(
         Some("保存"),
         Some(Message::ModalPrimaryAction),
@@ -537,7 +662,7 @@ fn add_provider_modal<'a>(
     );
     shell(
         "添加供应商",
-        Some("官方合作伙伴 + 9 个预置供应商 + models.dev 模型自动补全".to_string()),
+        Some("官方 partners + 预置供应商 + models.dev 模型补全".to_string()),
         body.into(),
         Some(bar),
         palette,
@@ -877,26 +1002,75 @@ fn plugin_detail_modal<'a>(
         .style(pill_style(palette, palette.accent_soft, palette.accent))
         .into()
     };
-    let readme = format!(
-        "{description}\n\n## 安装与配置\n\n- 包名：{}\n- 作者：{}\n- 许可证：{}\n- 版本：{}\n- 下载量 / 热度：★ {}\n\n## 安全审计\n\n插件是他人的代码，安装前请核对来源仓库与权限说明。magpie 只通过官方目录与 npm 拉取，并在本地隔离配置目录中运行。",
-        if plugin
-            .map(|item| item.package.as_str())
-            .unwrap_or("")
-            .is_empty()
-        {
-            name
-        } else {
-            plugin.map(|item| item.package.as_str()).unwrap_or(name)
-        },
-        if owner.is_empty() { "—" } else { &owner },
-        if license.is_empty() {
-            "未声明"
-        } else {
-            &license
-        },
-        if version.is_empty() { "—" } else { &version },
-        stars
-    );
+    let extras = ui.catalogs.plugin_extras.get(name);
+    let readme = match extras {
+        Some(ext) if ext.loading && ext.readme.is_empty() => {
+            "正在读取官方 README 与 npm 元数据…".to_string()
+        }
+        Some(ext) if !ext.readme.is_empty() => ext.readme.clone(),
+        Some(ext) if ext.error.is_some() => format!(
+            "{description}\n\n官方 README 暂不可用：{}",
+            ext.error.as_deref().unwrap_or("")
+        ),
+        _ => format!("{description}\n\n官方 README 暂不可用；安装前请核对仓库与许可证。"),
+    };
+    let mut extra_row = row![].spacing(6).align_y(Alignment::Center);
+    if !license.is_empty() {
+        extra_row = extra_row.push(modal_badge(
+            format!("许可证 {license}"),
+            palette.fg_2,
+            palette.pill,
+            palette,
+        ));
+    }
+    if stars > 0 {
+        extra_row = extra_row.push(modal_badge(
+            format!("热度 ★ {}", crate::catalogs::compact_count(stars)),
+            palette.fg_2,
+            palette.pill,
+            palette,
+        ));
+    }
+    if let Some(downloads) = extras.and_then(|ext| ext.downloads) {
+        extra_row = extra_row.push(modal_badge(
+            format!("周下载 {}", crate::catalogs::compact_count(downloads)),
+            palette.fg_2,
+            palette.pill,
+            palette,
+        ));
+    }
+    if let Some(npm_version) = extras.and_then(|ext| ext.npm_version.clone()) {
+        extra_row = extra_row.push(modal_badge(
+            format!("npm {npm_version}"),
+            palette.fg_2,
+            palette.pill,
+            palette,
+        ));
+    } else if !version.is_empty() {
+        extra_row = extra_row.push(modal_badge(
+            format!("版本 {version}"),
+            palette.fg_2,
+            palette.pill,
+            palette,
+        ));
+    }
+    if let Some(ext) = extras {
+        if ext.advisories > 0 {
+            extra_row = extra_row.push(modal_badge(
+                format!("安全公告 {}", ext.advisories),
+                palette.red,
+                palette.red_soft,
+                palette,
+            ));
+        } else if !ext.loading {
+            extra_row = extra_row.push(modal_badge(
+                "npm 安全公告：0",
+                palette.green,
+                palette.green_soft,
+                palette,
+            ));
+        }
+    }
     let body = column![
         row![
             icon,
@@ -951,6 +1125,7 @@ fn plugin_detail_modal<'a>(
         ]
         .spacing(6)
         .align_y(Alignment::Center),
+        extra_row,
         scrollable(
             container(
                 text(readme)
@@ -1151,7 +1326,7 @@ fn group_market_modal<'a>(
     .spacing(8);
     shell(
         "路由组市场",
-        Some("官方与社区路由组模板".to_string()),
+        Some("内置常用路由组模板".to_string()),
         body.into(),
         None,
         palette,
@@ -1173,28 +1348,16 @@ fn agent_detail_modal<'a>(
         ),
         None => ("not-configured".to_string(), "—".to_string(), false, false),
     };
-    let models = ui.catalogs.models.models_for(label);
-    let mut mapping = column![].spacing(0);
-    for (index, model) in models.iter().take(5).enumerate() {
-        if index > 0 {
-            mapping = mapping.push(divider(palette));
-        }
-        mapping = mapping.push(info_row("模型映射", model.clone(), palette));
-    }
-    if models.is_empty() {
-        mapping = mapping.push(info_row("模型映射", "跟随默认模型", palette));
-    }
+    let state_label = match state.as_str() {
+        "configured" => "已配置",
+        "not-configured" | "" => "未配置",
+        "missing" => "未找到",
+        "invalid" => "无效",
+        other => other,
+    };
     let body = column![
         info_row("配置路径", path, palette),
-        info_row(
-            "状态",
-            if state.is_empty() {
-                "未配置".to_string()
-            } else {
-                state
-            },
-            palette
-        ),
+        info_row("状态", state_label, palette),
         info_row(
             "网关匹配",
             if matches { "已接通" } else { "未接通" }.to_string(),
@@ -1207,7 +1370,12 @@ fn agent_detail_modal<'a>(
         ),
         divider(palette),
         text("模型映射").size(12.5).color(color(palette.fg)),
-        mapping,
+        container(
+            text("尚未配置模型映射")
+                .size(11.5)
+                .color(color(palette.muted)),
+        )
+        .padding(Padding::from([8.0, 0.0])),
         divider(palette),
         row![
             secondary_button(
@@ -1504,46 +1672,71 @@ fn mcp_discover_modal<'a>(
 }
 
 fn api_keys_modal<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element<'a, Message> {
-    let keys = [
-        ("magpie", "本机默认密钥", "已启用"),
-        ("laptop", "远程设备（示例）", "已启用"),
-        ("ci-runner", "CI 临时密钥", "已吊销"),
-    ];
+    let keys = magpie_core::load_caller_keys(&ui.config_dir.join(magpie_core::CALLER_KEYS_FILE))
+        .unwrap_or_default();
     let mut list = column![].spacing(0);
-    for (index, (name, note, status)) in keys.iter().enumerate() {
-        if index > 0 {
-            list = list.push(divider(palette));
+    if keys.is_empty() {
+        list = list.push(
+            container(
+                column![
+                    text("尚未创建调用方密钥")
+                        .size(12.5)
+                        .color(color(palette.fg)),
+                    text("调用方密钥保存在本机 caller-keys.json，新建后会在这里显示。")
+                        .size(11.5)
+                        .color(color(palette.muted)),
+                ]
+                .spacing(4)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding::from([36.0, 16.0])),
+        );
+    } else {
+        for (index, key) in keys.iter().enumerate() {
+            if index > 0 {
+                list = list.push(divider(palette));
+            }
+            let title = if key.name.is_empty() {
+                key.id.clone()
+            } else {
+                key.name.clone()
+            };
+            let mut note = if key.lan {
+                "局域网可用".to_string()
+            } else {
+                "仅本机".to_string()
+            };
+            if key.is_admin() {
+                note.push_str(" · 管理员");
+            }
+            note.push_str(&format!(" · 密钥 {}", key.masked_secret()));
+            let enabled = !key.is_disabled();
+            list = list.push(list_row(
+                dot(title.clone(), palette),
+                title,
+                note,
+                row![
+                    modal_badge(
+                        if enabled { "已启用" } else { "已停用" },
+                        if enabled {
+                            palette.green
+                        } else {
+                            palette.muted
+                        },
+                        palette.pill,
+                        palette
+                    ),
+                    secondary_button("复制", Some(Message::ModalSecondaryAction), false, palette),
+                    secondary_button("吊销", Some(Message::ModalDangerAction), false, palette),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+                palette,
+            ));
         }
-        list = list.push(list_row(
-            dot(*name, palette),
-            *name,
-            format!(
-                "{note} · 网关：{}",
-                ui.snapshot
-                    .gateway
-                    .addr
-                    .clone()
-                    .unwrap_or_else(|| "127.0.0.1:13425".to_string())
-            ),
-            row![
-                modal_badge(
-                    *status,
-                    if *status == "已启用" {
-                        palette.green
-                    } else {
-                        palette.muted
-                    },
-                    palette.pill,
-                    palette
-                ),
-                secondary_button("复制", Some(Message::ModalSecondaryAction), false, palette),
-                secondary_button("吊销", Some(Message::ModalDangerAction), false, palette),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into(),
-            palette,
-        ));
     }
     let body = column![
         row![
@@ -1717,6 +1910,37 @@ fn backup_modal<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Element
     )
 }
 
+/// Compose a multi-line curl request with the URL first, then every header
+/// and finally the JSON payload. Every caller keeps request flags in a
+/// deterministic order so line rendering never reorders the code snippet.
+fn build_curl_command(url: &str, headers: &[(&str, &str)], body: Option<&str>) -> String {
+    let url_arg = if url.contains('?') {
+        format!("'{url}'")
+    } else {
+        url.to_string()
+    };
+    let mut lines = vec![format!("curl {url_arg}")];
+    for (name, value) in headers {
+        lines.push(format!("  -H '{name}: {value}'"));
+    }
+    if let Some(body) = body {
+        lines.push(format!("  -d '{body}'"));
+    }
+    let count = lines.len();
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            if index + 1 < count {
+                format!("{line} \\")
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn gateway_connect_modal<'a>(
     ui: &'a DesktopUiState,
     palette: SemanticPalette,
@@ -1739,37 +1963,68 @@ fn gateway_connect_modal<'a>(
         .map(|addr| format!("http://{addr}"))
         .unwrap_or_else(|| "http://127.0.0.1:13425".to_string());
     let code = match selected % 7 {
-        0 => format!(
-            "curl {base}/v1/chat/completions \\\n  -H 'Authorization: Bearer magpie' \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"model\":\"gpt-4o\",\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
+        0 => build_curl_command(
+            &format!("{base}/v1/chat/completions"),
+            &[
+                ("Authorization", "Bearer magpie"),
+                ("Content-Type", "application/json"),
+            ],
+            Some(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}"#),
         ),
-        1 => format!(
-            "curl {base}/v1/messages \\\n  -H 'x-api-key: magpie' \\\n  -H 'anthropic-version: 2023-06-01' \\\n  -d '{{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":512,\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
+        1 => build_curl_command(
+            &format!("{base}/v1/messages"),
+            &[
+                ("x-api-key", "magpie"),
+                ("anthropic-version", "2023-06-01"),
+                ("Content-Type", "application/json"),
+            ],
+            Some(
+                r#"{"model":"claude-sonnet-4-5","max_tokens":512,"messages":[{"role":"user","content":"Hello"}]}"#,
+            ),
         ),
-        2 => format!(
-            "curl '{base}/v1beta/models/gemini-2.5-pro:generateContent?key=magpie' \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"contents\":[{{\"parts\":[{{\"text\":\"你好\"}}]}}]}}'"
+        2 => build_curl_command(
+            &format!("{base}/v1beta/models/gemini-2.5-pro:generateContent?key=magpie"),
+            &[("Content-Type", "application/json")],
+            Some(r#"{"contents":[{"parts":[{"text":"Hello"}]}]}"#),
         ),
-        3 => format!(
-            "curl {base}/v1/responses \\\n  -H 'Authorization: Bearer magpie' \\\n  -d '{{\"model\":\"gpt-4o\",\"input\":\"你好\"}}'"
+        3 => build_curl_command(
+            &format!("{base}/v1/responses"),
+            &[("Authorization", "Bearer magpie")],
+            Some(r#"{"model":"gpt-4o","input":"Hello"}"#),
         ),
-        4 => format!("curl {base}/v1/models -H 'Authorization: Bearer magpie'"),
+        4 => build_curl_command(
+            &format!("{base}/v1/models"),
+            &[("Authorization", "Bearer magpie")],
+            None,
+        ),
         5 => format!(
-            "from openai import OpenAI\nclient = OpenAI(base_url=\"{base}/v1\", api_key=\"magpie\")\nprint(client.chat.completions.create(model=\"gpt-4o\", messages=[{{\"role\":\"user\",\"content\":\"你好\"}}]))"
+            "from openai import OpenAI\nclient = OpenAI(base_url=\"{base}/v1\", api_key=\"magpie\")\nprint(client.chat.completions.create(\n  model=\"gpt-4o\",\n  messages=[{{\"role\":\"user\",\"content\":\"Hello\"}}],\n))"
         ),
         _ => format!(
-            "const res = await fetch(\"{base}/v1/chat/completions\", {{\n  method: \"POST\",\n  headers: {{ Authorization: \"Bearer magpie\", \"Content-Type\": \"application/json\" }},\n  body: JSON.stringify({{ model: \"gpt-4o\", messages: [{{ role: \"user\", content: \"你好\" }}] }})\n}});"
+            "const res = await fetch(\"{base}/v1/chat/completions\", {{\n  method: \"POST\",\n  headers: {{\n    Authorization: \"Bearer magpie\",\n    \"Content-Type\": \"application/json\",\n  }},\n  body: JSON.stringify({{\n    model: \"gpt-4o\",\n    messages: [{{ role: \"user\", content: \"Hello\" }}],\n  }}),\n}});"
         ),
     };
+    let mut code_view = column![].spacing(2);
+    for line in code.lines() {
+        code_view = code_view.push(
+            container(
+                text(line.to_string())
+                    .size(11.0)
+                    .font(Font::MONOSPACE)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .color(color(palette.fg)),
+            )
+            .height(Length::Fixed(18.0))
+            .width(Length::Fill)
+            .align_y(Alignment::Center),
+        );
+    }
     let body = column![
         segmented_control(&labels, Some(selected % 7), Message::ModalSelect, palette),
-        container(
-            text(code)
-                .size(11.5)
-                .font(Font::MONOSPACE)
-                .color(color(palette.fg)),
-        )
-        .padding(Padding::from([12.0, 12.0]))
-        .width(Length::Fill)
-        .style(pill_style(palette, palette.card_2, palette.line)),
+        container(code_view)
+            .padding(Padding::from([12.0, 12.0]))
+            .width(Length::Fill)
+            .style(pill_style(palette, palette.card_2, palette.line)),
         row![
             modal_badge("API 密钥：magpie", palette.fg_2, palette.pill, palette),
             modal_badge("5 种协议共用一个地址", palette.fg_2, palette.pill, palette),
@@ -1822,7 +2077,7 @@ fn settings_features_modal<'a>(
             ]
             .spacing(10)
             .align_y(Alignment::Center)
-            .padding(Padding::from([6.0, 0.0])),
+            .padding(Padding::from([6.0, 12.0])),
         );
     }
     let _ = ui;
@@ -1847,6 +2102,41 @@ fn settings_features_modal<'a>(
         Some("侧边栏页面管理".to_string()),
         body.into(),
         Some(bar),
+        palette,
+    )
+}
+
+fn configured_share_site(config_dir: &std::path::Path) -> Option<String> {
+    let raw = std::fs::read_to_string(config_dir.join("share_site.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let url = value
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    if url.is_empty() { None } else { Some(url) }
+}
+
+fn share_server_modal<'a>(
+    ui: &'a DesktopUiState,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let configured = configured_share_site(&ui.config_dir);
+    let (status, upload) = match &configured {
+        Some(url) => ("已配置", url.clone()),
+        None => ("未配置", "未配置".to_string()),
+    };
+    generic_list_modal(
+        "分享服务器",
+        "配置 Artifact 分享服务器",
+        vec![
+            ("状态", status.to_string()),
+            ("上传地址", upload),
+            ("配置文件", "share_site.json".to_string()),
+            ("访问控制", "仅本机生成分享链接".to_string()),
+        ],
         palette,
     )
 }
@@ -1931,16 +2221,7 @@ pub fn modal_overlay_view<'a>(
             ],
             palette,
         ),
-        ModalKind::ShareServer => generic_list_modal(
-            "分享服务器",
-            "配置 Artifact 分享服务器",
-            vec![
-                ("状态", "未配置".to_string()),
-                ("上传地址", "https://example.invalid/upload".to_string()),
-                ("访问控制", "仅本机生成分享链接".to_string()),
-            ],
-            palette,
-        ),
+        ModalKind::ShareServer => share_server_modal(ui, palette),
         ModalKind::ArtifactPreview(path) => generic_list_modal(
             "预览 Artifact",
             "文档预览",
@@ -2095,4 +2376,40 @@ pub fn modal_overlay_view<'a>(
         ),
     };
     modal_overlay(&spec, || body, palette)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curl_helper_keeps_url_headers_payload_order() {
+        let code = build_curl_command(
+            "http://127.0.0.1:13425/v1/chat/completions",
+            &[
+                ("Authorization", "Bearer magpie"),
+                ("Content-Type", "application/json"),
+            ],
+            Some(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}"#),
+        );
+        let lines: Vec<&str> = code.lines().collect();
+        assert_eq!(lines.len(), 4, "{code}");
+        assert!(lines[0].starts_with("curl http://127.0.0.1:13425/v1/chat/completions"));
+        assert!(
+            lines[1]
+                .trim_start()
+                .starts_with("-H 'Authorization: Bearer magpie'")
+        );
+        assert!(
+            lines[2]
+                .trim_start()
+                .starts_with("-H 'Content-Type: application/json'")
+        );
+        assert!(
+            lines[3]
+                .trim_start()
+                .starts_with("-d '{\"model\":\"gpt-4o\"")
+        );
+        assert!(lines[3].contains("content\":\"Hello\""));
+    }
 }

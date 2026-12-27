@@ -433,6 +433,74 @@ pub async fn fetch_bytes(
     }
 }
 
+/// Build an npm registry metadata URL for a (possibly scoped) package.
+pub fn npm_package_url(registry: &str, package: &str) -> String {
+    let encoded = package.replace('/', "%2F");
+    format!("{}/{}", registry.trim_end_matches('/'), encoded)
+}
+
+/// Fetch npm security advisories (bulk POST endpoint) with TTL cache and
+/// offline fallback. `packages` carries package names with their versions.
+pub async fn fetch_npm_advisories(
+    packages: &[(String, Vec<String>)],
+    cache_dir: &Path,
+    ttl: Duration,
+) -> Result<Value, FetchError> {
+    let key_source = packages
+        .iter()
+        .map(|(name, versions)| format!("{name}@{}", versions.join(",")))
+        .collect::<Vec<_>>()
+        .join("|");
+    let cache_key = cache_key_for_url(&format!("npm-advisories:{key_source}"));
+    if let Some(bytes) = read_fresh_cache(cache_dir, &cache_key, ttl)
+        && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+    {
+        return Ok(value);
+    }
+    let stale = read_stale_cache(cache_dir, &cache_key);
+    let cached = stale
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+    let mut body = serde_json::Map::new();
+    for (name, versions) in packages {
+        body.insert(
+            name.clone(),
+            Value::Array(versions.iter().cloned().map(Value::String).collect()),
+        );
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(5))
+        .user_agent("MagpieRS/0.1")
+        .build()
+        .map_err(|error| FetchError::Network(error.to_string()))?;
+    let response = client
+        .post(NPM_ADVISORIES)
+        .json(&Value::Object(body))
+        .send()
+        .await;
+    match response {
+        Ok(response) if response.status().is_success() => {
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(|error| FetchError::Network(error.to_string()))?;
+            if bytes.len() > 4 * 1024 * 1024 {
+                return Err(FetchError::TooLarge);
+            }
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value) => {
+                    let _ = write_cache(cache_dir, &cache_key, &bytes);
+                    Ok(value)
+                }
+                Err(_) => cached.ok_or(FetchError::Parse("invalid advisories json".to_string())),
+            }
+        }
+        Ok(response) => cached.ok_or(FetchError::Http(response.status().as_u16())),
+        Err(error) => cached.ok_or_else(|| FetchError::Network(error.to_string())),
+    }
+}
+
 /// Route an arbitrary https image URL through the official usemagpie.ai
 /// icon proxy (usemagpie.ai URLs are used directly, matching upstream).
 pub fn icon_proxy_url(source: &str) -> String {
