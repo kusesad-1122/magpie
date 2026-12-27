@@ -84,7 +84,7 @@
 
 ## 6. CI 状态（平台阻塞）与本地打包验证
 
-- 实现提交已推送：`9639b6301` → `origin/feat/rust-rewrite`。
+- 实现提交已推送：`9639b6301` → `origin/feat/rust-rewrite`；强调色上游预设/自定义色、字体真实持久化、其余 8 个设置 tab 控件与更严格的英文泄漏扫描修正见 `aa8aded1f`。
 - GitHub Actions 未为本次推送创建 run：`gh workflow run` / workflow dispatch 返回 HTTP 422 `Actions has been disabled for this repository`；仓库 Actions 页横幅为「Workflows are not currently being run on this fork due to the scale of GitHub Actions usage. A repository maintainer can choose to re-enable these.」。
 - 已确认 `GET /repos/kusesad-1122/magpie/actions/permissions` 为 `enabled=true / allowed_actions=all`，`gh workflow enable` 与 `PUT .../actions/workflows/<id>/enable`、`PUT .../actions/permissions` 均无法解除该 fork 级开关（内置浏览器未登录，需仓库维护者在 GitHub 网页 Actions 页手动点击重新启用）。因此本轮 **无 CI run 与 Actions Artifact 可核验**，未伪造 run 号或下载结果。
 - 本地按 CI 同款 `rust/packaging/macos/package_app.sh` 打包到 `/tmp/phase7-dist` 并校验：`MagpieRS-x86_64.tar.gz` sha256 `f32c8a3fd9e2c432f213b29eb05bccf1d141734edbc61f5715a3cbabf80f5376`；`MagpieRS-x86_64.dmg` sha256 `1e1a96deb0926d6e9de32f5ebda742b079b672d829f3da739caff8436782e133`；`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、`magpie-rs 0.1.0`。
