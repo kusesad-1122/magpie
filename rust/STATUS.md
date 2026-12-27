@@ -1,6 +1,6 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-27 · 当前阶段：**Phase 7 全 13 页内容与控件 1:1 复刻完成（本地门禁与像素/泄漏校验全绿，待提交后 CI 回填；现役切换待用户明确批准）**
+> 最后更新：2026-12-27 · 当前阶段：**Phase 7 全 13 页内容与控件 1:1 复刻实现已推送（本地门禁/像素/泄漏/内存全绿；CI 受 GitHub fork 级 Actions 开关阻塞，待维护者网页启用）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
 ## Phase 7 交付清单（本地门禁全绿，待提交后 CI 回填）
@@ -13,7 +13,7 @@
 - [x] 像素校准（`scratch/check_ui_align7.py` → `scratch/phase7_check.txt`）：`RESULT: ALL PASS`；26 张对比图 `scratch/phase7_compare/`；Light/Dark 19/19 导航带 ≤1.02px；DeepSeek logo 自身居中 ≤0.79px；中文模式英文泄漏扫描 0；13 页自检矩阵
 - [x] 本地门禁：`secret-scan` 143 files / 0 findings、`fmt`、`clippy -D warnings`、`cargo test --workspace --locked`（29 suites / 243 passed / 0 failed）、无 `wgpu`、零自有 `unsafe`、非测试 `.unwrap()` 0、Go 基线 0 改动、文档重生成一致
 - [x] 隔离内存：托盘 `top MEM 11M` / footprint `11 MB`、GUI `top MEM 33M` / footprint `33 MB` / `ps RSS ≈71.4 MiB`、Web 1724K / 1696 KB、VRAM delta 0、WebKit 0、release 二进制 14,270,976 bytes（13.61 MiB），端口 13425/13426 释放
-- [ ] CI run 与 Artifact 校验（提交后回填本节与 CI 表）
+- [ ] CI run 与 Artifact 校验（**平台阻塞**：推送 `9639b6301` 后 GitHub Actions 返回 HTTP 422 `Actions has been disabled for this repository`；Actions 页显示 fork 因 GitHub Actions 用量被停用，需维护者登录网页 Actions 页点击重新启用；本地同款打包校验通过，tar/dmg sha256 与 codesign 见报告第 6 节）
 
 ## Phase 6 交付清单（CI run `51966911812` success，commit `a61c11141`）
 

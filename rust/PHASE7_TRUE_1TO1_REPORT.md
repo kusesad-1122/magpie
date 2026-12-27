@@ -81,7 +81,15 @@
   - Web：`top MEM 1724K` / footprint 1696 KB；
   - Release 二进制：`14,270,976 bytes`（13.61 MiB，门槛 ≤30 MiB）。
 
-## 6. 诚实差异
+## 6. CI 状态（平台阻塞）与本地打包验证
+
+- 实现提交已推送：`9639b6301` → `origin/feat/rust-rewrite`。
+- GitHub Actions 未为本次推送创建 run：`gh workflow run` / workflow dispatch 返回 HTTP 422 `Actions has been disabled for this repository`；仓库 Actions 页横幅为「Workflows are not currently being run on this fork due to the scale of GitHub Actions usage. A repository maintainer can choose to re-enable these.」。
+- 已确认 `GET /repos/kusesad-1122/magpie/actions/permissions` 为 `enabled=true / allowed_actions=all`，`gh workflow enable` 与 `PUT .../actions/workflows/<id>/enable`、`PUT .../actions/permissions` 均无法解除该 fork 级开关（内置浏览器未登录，需仓库维护者在 GitHub 网页 Actions 页手动点击重新启用）。因此本轮 **无 CI run 与 Actions Artifact 可核验**，未伪造 run 号或下载结果。
+- 本地按 CI 同款 `rust/packaging/macos/package_app.sh` 打包到 `/tmp/phase7-dist` 并校验：`MagpieRS-x86_64.tar.gz` sha256 `3971642c16d6bf2b0eb6a946a6b2f87b02540bd6ea709eeaca2badf50b08043c`；`MagpieRS-x86_64.dmg` sha256 `b8f6760edd971b2286bcd53e4672eda8e39446936af1b2e69004a848e02e9c74`；`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、`magpie-rs 0.1.0`。
+- 解除后重跑：在维护者已登录的 GitHub 网页打开 `https://github.com/kusesad-1122/magpie/actions` 点击重新启用工作流，随后对 `feat/rust-rewrite` 重新触发或推送以生成 `macos-26-intel` CI run，并下载校验 Artifact。
+
+## 7. 诚实差异
 
 - 参考图中的 Settings 其余 8 tab、原版折线图/演示动画、完整多 API 代码片段与弹窗级编辑面板未逐帧复刻；部分页面以中文摘要卡/静态说明卡呈现等价信息。
 - Skydive 在无头 Chrome 参考中回退为「这个窗口需要在 magpie 的 Mac 应用里使用」，Rust 原生桌面显示完整中文权限卡（按任务书要求）。
@@ -89,7 +97,7 @@
 - 参考 mock 与 Rust 合成数据均处于同等空态或同等有数据态；真实后端未接的次要按钮保留 1:1 外观但不执行动作（如复制全部 ID、聊天页面、背景图片选择）。
 - 侧边栏子导航图标使用等价字形（⌘ 环境无上游 icon 字体），非逐像素同字形。
 
-## 7. 交付物
+## 8. 交付物
 
 - `scratch/phase7_ref/`：26 张 1180×760 参考图 + 9 张 Settings tab 参考图 + `hydration_report.json` + `settings_tabs_report.json`
 - `scratch/phase7_shots/`：26 张 1180×760 MagpieRS 截图
@@ -98,4 +106,4 @@
 - `.tmp/capture_refs7.py`、`.tmp/capture_settings_tabs7.py`、`.tmp/phase7_mem.py`、`scratch/check_ui_align7.py`
 - `rust/crates/magpie-gui/src/widgets.rs`、`page_scan.rs`、`desktop/pages.rs`
 - `rust/PHASE7_TRUE_1TO1_REPORT.md`（本文件）、`rust/STATUS.md`、`scratch/handoff_phase7.md`
-- CI run / Artifact 校验结果见 `rust/STATUS.md` 回填行。
+- CI run / Artifact：阻塞于 GitHub fork 级 Actions 开关（见第 6 节）；本地打包产物与哈希见第 6 节，CI 证据待解除后回填。
