@@ -37,6 +37,23 @@ pub const ACCENT_SWATCHES: [&str; 8] = [
 
 pub(crate) const SEARCH_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4 14 14"/></svg>"##;
 
+/// Symmetric left/right padding that centers a fixed-width child block inside
+/// its fixed-width container. Non-fixed lengths fall back to zero padding.
+pub fn center_horizontal(container: Length, child: Length) -> Padding {
+    match (container, child) {
+        (Length::Fixed(outer), Length::Fixed(inner)) => {
+            let side = ((outer - inner) / 2.0).max(0.0);
+            Padding {
+                top: 0.0,
+                right: side,
+                bottom: 0.0,
+                left: side,
+            }
+        }
+        _ => Padding::ZERO,
+    }
+}
+
 /// Upstream-modeled sliding toggle: pill track with a white knob that
 /// travels to the trailing edge when enabled. Clicking emits `on_toggle`.
 pub fn toggle_switch<'a, M>(enabled: bool, on_toggle: M, palette: SemanticPalette) -> Element<'a, M>
@@ -229,7 +246,7 @@ pub fn dropdown_pill<'a>(
     })
     .width(Length::Shrink)
     .text_size(12.5)
-    .padding(Padding::from([6.0, 11.0]))
+    .padding(Padding::from([5.0, 11.0]))
     .style(move |_, _| pick_list::Style {
         text_color: color(palette.fg),
         placeholder_color: color(palette.muted),
@@ -325,7 +342,7 @@ pub fn search_input_pill<'a>(
             .align_y(Alignment::Center)
             .padding(Padding::from([5.0, 10.0])),
     )
-    .width(Length::Fixed(240.0))
+    .width(Length::Fixed(212.0))
     .style(move |_| container::Style {
         background: Some(Background::Color(color(palette.card))),
         border: Border {

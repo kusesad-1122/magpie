@@ -1,7 +1,26 @@
-# Phase 7 全 13 页内容与控件级 1:1 复刻报告
+# Phase 7 全 13 页内容与控件级 1:1 复刻报告（含 Phase 7.1 精修）
 
-> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · 基线：`80f9a7479e22f5c77e3cb1096dc31b2cf52e5a12`
+> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · Phase 7 基线：`80f9a7479e22f5c77e3cb1096dc31b2cf52e5a12` · Phase 7.1 精修基线：`67967e69ac22f2afd1c5c77e3cb1096dc31b2cf5`
 > 范围：严格对照只读的 `internal/gui/assets/`（`index.html` / `app.css` / `app.js` 及其页面插件），逐页重建 `MagpieRS` 13 个页面的正文区块、工具栏、控件形态与文案；未修改任何 `*.go`、`internal/gui/assets/`、现役 App、真实配置、`3425` 或 `.breezell/`。
+
+## 0. Phase 7.1 精修（2026-12-27）
+
+- **左上角 `.side-top` 水平/垂直校准**：`desktop.rs` 侧栏顶部改为 `left: 96.0`、`right: 0.0`、`top: side_top_inset(1.0) = 3.0`（窗口高 50px）；`check_ui_align7.py` 新增 `[3b]` 断言（`|Δx0| ≤ 2.0px && |Δy| ≤ 1.0px`），Light/Dark 实测：`toggle x0=102`（原版 103，`Δx=-1.0`）、`cy=26.0`（`Δy=0.00`）；`bird x0=130`（`Δx=0.0`）、`cy=25.5`（`Δy=0.00`）；`magpie x0=155`（`Δx=0.0`）、`cy=25.5`（`Δy=-1.00`），全部 PASS。
+- **`toggle.svg` 实心填充修复**：`st-pane` 去掉实心 `fill`；`icons.rs` 新增 `clear_svg_fill(svg, element_id)` 并在加载 `toggle` 时注入 `fill="currentColor" fill-opacity="0.32"`（tiny-skia 可识别），呈现原版柔和半透明左栏；新增/修正单测通过。
+- **折叠交互**：`Message::ToggleSidebar` 调用 `DesktopUiState::toggle_sidebar_collapsed()`；折叠后侧栏宽度归零、顶栏左侧出现 `toggle` 图标按钮可再次展开（`desktop.rs:340`、`:1439`、`:3129`、`:3669`）。
+- **真机红绿灯对齐**：新增 `align_mac_traffic_lights()`（`objc2` / `objc2-app-kit` 安全绑定），在 `WindowReady` 将 macOS 标准关闭/最小化/缩放按钮下移 10.25pt 到原版顶栏中心；`scratch/phase7_polish_real_window.png`（1180×760）实测红黄绿中心 `cy=25.5`、`toggle x0=102 / cy=26.0`、`bird x0=130 / cy≈25.5`、`magpie x0=155`，与红绿灯留出 34px 水平间距且中心线齐平。
+- **10 页微瑕清零**：
+  - Artifacts：空态卡正文/3 个提示芯片居中，芯片右侧补剪贴板复制图标；
+  - 插件：`来源/排序` 推到行最右，`安装` 改主色按钮，安全提示左侧盾牌 SVG、右侧 `编写插件 ↗`；
+  - 脱敏：`脱敏原理演示` 缩略图改为圆角底框 + `#bird` SVG，工具行间距/高度对齐；
+  - 路由组：`路由组市场/导入/智能创建` 与 `+ 新建组` 单行右对齐，空态卡与设置卡拆为两张并保留 `设置` 小标题；
+  - 网关：接入卡紧凑行（地址/API 密钥各带复制按钮），模型列表左侧补品牌 Logo，底部补 `设置` 卡（`端口、允许的地址和模型 id` + `设置 › 网络与共享`）；
+  - Agent：快速上手去掉灰/绿药丸徽章，改为行内绿色 ✓；`显示其余 N 个 ▾` 居中 + 右侧 `管理`；
+  - 供应商：密钥改 `size(10.5)` / `palette.faint` 柔和掩码样式（去掉亮绿等宽），顶栏搜索与操作区对齐；
+  - 用量：右侧 `刷新` 改为 `sync` SVG 图标按钮，分段选择器与 `5 秒 ▾` 高度对齐；
+  - 设置：`背景图片` 的 `选择文件夹/选择图片` 改为 `fg_2` 柔和灰文字；
+  - 资源库：新增 `lib-router/lib-library/lib-discover/lib-pulse` SVG，`MCP 路由|资源库中|发现` 标签与 `MCP 路由`（bird）/`MCP 调用`（pulse）行图标对齐原版。
+- **Phase 7.1 验证**：`scratch/phase7_check.txt` `RESULT: ALL PASS`；26 张对比图与 `scratch/phase7_shots/` 已按 `/tmp/phase7-config` 重拍（Light/Dark，1180×760）；`secret-scan` 148 files / 0 findings；`fmt --check`、`clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（29 suites / 245 passed / 0 failed）；`wgpu` 空、零自有 `unsafe`、`src/` 非测试 `.unwrap()` 0、Go 与 `internal/gui/assets/` 0 改动、文档重生成 diff 一致；隔离内存与 `/tmp/phase7-dist` 打包校验通过（见第 5/6 节）。
 
 ## 1. 原版参考图修复与零 JS 错误（Step 1）
 
@@ -70,24 +89,24 @@
   - 中文模式英文泄漏扫描：`desktop.rs` / `widgets.rs` / `desktop/pages.rs` 均 **0 开发者英文标签泄漏**；扫描覆盖中英混排字面量（不再跳过含中文字符串），仅允许上游专有名词/单位/产品技术词（如 MCP、API、GitHub、Claude Code、tiny-skia、TUI、OTLP、TLS、token、quota、auto）以及作为独立键出现的逻辑/内部值，含空格或中文的标签里出现非白名单英文 token 即失败；
   - 参考图 `hydration_report.json` 26/26 零 JS 错误；`settings_tabs_report.json` 9/9 零 JS 错误。
 - **代码门禁**：
-  - `secret-scan`：`scanned 143 files`，exit 0（0 findings）
+  - `secret-scan`：`scanned 148 files`，exit 0（0 findings）
   - `cargo fmt --all --check`：exit 0
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`：exit 0
-  - `cargo test --workspace --locked`：29 suites / **244 passed / 0 failed**
+  - `cargo test --workspace --locked`：29 suites / **245 passed / 0 failed**
   - `wgpu` 空、零自有 `unsafe`、`src/` 非测试 `.unwrap()` 0、`*.go` 相对上游基线 0 改动、`internal/gui/assets/` 0 改动
   - `PARITY_MATRIX.md` 与 `DESIGN_TOKENS.md` 按 CI 命令重生成 `diff` 一致
 - **隔离内存实测**（`.tmp/phase7_mem.py`，配置 `/tmp/phase7-config`，端口 13425/13426，结束后确认端口释放）：
   - 托盘空闲：`top MEM 11M` / footprint `11 MB`（门槛 ≤15）、WebKit 子进程 0；
-  - GUI 打开：`top MEM 33M` / footprint `33 MB`（门槛 ≤80）、`ps RSS ≈71.3 MiB`、WebKit 0、VRAM delta 0；
-  - Web：`top MEM 1984K` / footprint 1956 KB；
-  - Release 二进制：`14,320,216 bytes`（13.66 MiB，门槛 ≤30 MiB）。
+  - GUI 打开：`top MEM 34M` / footprint `34 MB`（门槛 ≤80）、`ps RSS ≈70.93–71.57 MiB`、WebKit 0、VRAM delta 0；
+  - Web：`top MEM 1824K` / footprint 1796 KB；
+  - Release 二进制：`14,328,432 bytes`（13.67 MiB，门槛 ≤30 MiB）。
 
 ## 6. CI 状态（平台阻塞）与本地打包验证
 
 - 实现提交已推送：`9639b6301` → `origin/feat/rust-rewrite`；强调色上游预设/自定义色、字体真实持久化、其余 8 个设置 tab 控件与更严格的英文泄漏扫描修正见 `aa8aded1f`。
 - GitHub Actions 未为本次推送创建 run：`gh workflow run` / workflow dispatch 返回 HTTP 422 `Actions has been disabled for this repository`；仓库 Actions 页横幅为「Workflows are not currently being run on this fork due to the scale of GitHub Actions usage. A repository maintainer can choose to re-enable these.」。
 - 已确认 `GET /repos/kusesad-1122/magpie/actions/permissions` 为 `enabled=true / allowed_actions=all`，`gh workflow enable` 与 `PUT .../actions/workflows/<id>/enable`、`PUT .../actions/permissions` 均无法解除该 fork 级开关（内置浏览器未登录，需仓库维护者在 GitHub 网页 Actions 页手动点击重新启用）。因此本轮 **无 CI run 与 Actions Artifact 可核验**，未伪造 run 号或下载结果。
-- 本地按 CI 同款 `rust/packaging/macos/package_app.sh` 打包到 `/tmp/phase7-dist` 并校验：`MagpieRS-x86_64.tar.gz` sha256 `f32c8a3fd9e2c432f213b29eb05bccf1d141734edbc61f5715a3cbabf80f5376`；`MagpieRS-x86_64.dmg` sha256 `1e1a96deb0926d6e9de32f5ebda742b079b672d829f3da739caff8436782e133`；`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、`magpie-rs 0.1.0`。
+- 本地按 CI 同款 `rust/packaging/macos/package_app.sh` 打包到 `/tmp/phase7-dist` 并校验（Phase 7.1 重建）：`MagpieRS-x86_64.tar.gz` sha256 `54e2875553c10077d8231191e7c9c4bf5a1d0ed0c7b0bbcfc3810067d78108b3`；`MagpieRS-x86_64.dmg` sha256 `57292c27b6a30df5d085a83c96851b2db4fb15c2569d1931f3ccaef3dc7c9ede`；`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、`CFBundleIdentifier=com.kusesad.magpie-rs`、`LSUIElement=true`、Mach-O x86_64、`magpie-rs 0.1.0`。
 - 解除后重跑：在维护者已登录的 GitHub 网页打开 `https://github.com/kusesad-1122/magpie/actions` 点击重新启用工作流，随后对 `feat/rust-rewrite` 重新触发或推送以生成 `macos-26-intel` CI run，并下载校验 Artifact。
 
 ## 7. 诚实差异
@@ -103,7 +122,9 @@
 - `scratch/phase7_ref/`：26 张 1180×760 参考图 + 9 张 Settings tab 参考图 + `hydration_report.json` + `settings_tabs_report.json`
 - `scratch/phase7_shots/`：26 张 1180×760 MagpieRS 截图
 - `scratch/phase7_compare/`：26 张左/右并排对比图
-- `scratch/phase7_check.txt`：零 JS 错误、零英文泄漏、导航与头像居中、13 页自检矩阵
+- `scratch/phase7_check.txt`：零 JS 错误、零英文泄漏、导航与头像居中、`.side-top` 三元素水平/垂直断言、13 页自检矩阵
+- `scratch/phase7_polish_real_window.png`：带真实 macOS 红黄绿按钮的 1180×760 隔离窗口验收图；`scratch/topleft_zoom_polish_light.png` / `dark.png`：`.side-top` 4× 对比放大图
+- Phase 7.1 新增/更新：`rust/crates/magpie-gui/assets/nav/lib-*.svg`、`icons.rs::clear_svg_fill`、`desktop.rs::align_mac_traffic_lights`、`desktop.rs::toggle_sidebar_collapsed`
 - `.tmp/capture_refs7.py`、`.tmp/capture_settings_tabs7.py`、`.tmp/phase7_mem.py`、`scratch/check_ui_align7.py`
 - `rust/crates/magpie-gui/src/widgets.rs`、`page_scan.rs`、`desktop/pages.rs`
 - `rust/PHASE7_TRUE_1TO1_REPORT.md`（本文件）、`rust/STATUS.md`、`scratch/handoff_phase7.md`

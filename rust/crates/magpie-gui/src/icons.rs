@@ -23,6 +23,31 @@ struct EmbeddedIcons;
 #[folder = "assets/nav/"]
 struct NavIcons;
 
+/// Strip solid `fill` attributes from the named element inside an SVG asset
+/// so the glyph renders as a stroked outline (or inherits its parent's fill).
+/// Only the first element carrying `id="<element_id>"` / `id='<element_id>'`
+/// is touched; when the id is absent the SVG is returned unchanged.
+pub fn clear_svg_fill(svg: &str, element_id: &str) -> String {
+    let escaped = regex::escape(element_id);
+    let tag_pattern = format!(r#"<[^>]*\bid\s*=\s*["']{escaped}["'][^>]*>"#);
+    let Ok(tag_re) = regex::Regex::new(&tag_pattern) else {
+        return svg.to_string();
+    };
+    let Some(found) = tag_re.find(svg) else {
+        return svg.to_string();
+    };
+    let tag = found.as_str();
+    let Ok(attr_re) = regex::Regex::new(r#"\s+fill\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#) else {
+        return svg.to_string();
+    };
+    let cleaned_tag = attr_re.replace_all(tag, "").into_owned();
+    let mut out = String::with_capacity(svg.len());
+    out.push_str(&svg[..found.start()]);
+    out.push_str(&cleaned_tag);
+    out.push_str(&svg[found.end()..]);
+    out
+}
+
 /// Number of SVG assets available without loading or decoding them.
 pub fn available_icon_count() -> usize {
     EmbeddedIcons::iter()
@@ -122,7 +147,20 @@ impl IconCache {
             return None;
         }
         let asset = NavIcons::get(&format!("{name}.svg"))?;
-        let bytes = asset.data.into_owned();
+        let mut bytes = asset.data.into_owned();
+        if name == "toggle" {
+            let source = String::from_utf8_lossy(&bytes).into_owned();
+            // Upstream CSS paints `.st-pane` with currentColor at 32% opacity;
+            // tiny-skia needs those as explicit attributes, and any solid fill
+            // copied from the asset is stripped first.
+            let cleaned = clear_svg_fill(&source, "st-pane");
+            let styled = cleaned.replacen(
+                "id=\"st-pane\"",
+                "id=\"st-pane\" fill=\"currentColor\" fill-opacity=\"0.32\"",
+                1,
+            );
+            bytes = styled.into_bytes();
+        }
         let byte_len = bytes.len();
         if self.entries.len() >= self.capacity {
             let victim = self
@@ -233,6 +271,16 @@ mod tests {
         assert!(cache.is_empty());
         assert_eq!(cache.loads(), 0);
         assert_eq!(cache.cached_bytes(), 0);
+    }
+
+    #[test]
+    fn clear_svg_fill_strips_only_the_named_element() {
+        let source =
+            r##"<svg><rect id="pane" fill="#000" x="1"/><circle fill="#111" r="2"/></svg>"##;
+        let cleaned = clear_svg_fill(source, "pane");
+        assert!(cleaned.contains(r##"<rect id="pane" x="1"/>"##));
+        assert!(cleaned.contains(r##"<circle fill="#111" r="2"/>"##));
+        assert_eq!(clear_svg_fill(source, "missing"), source);
     }
 
     #[test]

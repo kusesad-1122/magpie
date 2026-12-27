@@ -1,7 +1,20 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-27 · 当前阶段：**Phase 7 全 13 页内容与控件 1:1 复刻实现已推送（本地门禁/像素/泄漏/内存全绿；CI 受 GitHub fork 级 Actions 开关阻塞，待维护者网页启用）**
+> 最后更新：2026-12-27 · 当前阶段：**Phase 7.1 精修完成并推送（左上角红绿灯对齐、toggle 半透明填充与折叠交互、10 页微瑕清零；本地门禁/像素/泄漏/内存/打包全绿；CI 仍受 GitHub fork 级 Actions 开关阻塞）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
+
+## Phase 7.1 精修清单（2026-12-27，基线 `67967e69ac22f2afd1c5c77e3cb1096dc31b2cf5`）
+
+- [x] `.side-top` 水平/垂直校准：`desktop.rs` 改为 `left:96.0` / `right:0.0` / `top:3.0`（50px 高）；`check_ui_align7.py` 新增 `[3b]` 断言 `|Δx0|≤2.0px && |Δy|≤1.0px`，Light/Dark：toggle `x0=102`（Δx=-1.0）/`cy=26.0`（Δy=0.00）、bird `x0=130`（Δx=0）/`cy=25.5`（Δy=0.00）、magpie `x0=155`（Δx=0）/`cy=25.5`（Δy=-1.00）全部 PASS
+- [x] `toggle.svg` 的 `st-pane` 去实心 `fill`；`icons.rs::clear_svg_fill` + `fill="currentColor" fill-opacity="0.32"` 注入；单测 `clear_svg_fill_strips_only_the_named_element` 通过
+- [x] 折叠交互：`ToggleSidebar` → `toggle_sidebar_collapsed`；折叠隐藏侧栏、顶栏左侧出现 toggle 按钮可展开
+- [x] 真机红绿灯对齐：`align_mac_traffic_lights()`（objc2-app-kit 安全绑定）将红黄绿按钮中心校准到 `cy=25.5`，与 `toggle cy=26.0` 齐平；`scratch/phase7_polish_real_window.png` 为隔离端口 13425 + `/tmp/phase7-config` 实机截图（1180×760，含真实 macOS 三色按钮）
+- [x] 10 页微瑕清零：Artifacts 空态居中+剪贴板图标；插件来源/排序右对齐+主色安装钮+盾牌+外链图标；脱敏 `#bird` 缩略图；路由组双卡+工具右对齐；网关紧凑接入行/复制按钮/品牌 Logo/底部设置卡；Agent 去药丸徽章+行内绿勾+居中折叠行；供应商柔和掩码密钥；用量刷新 SVG 图标；设置背景图片灰字；资源库标签/ MCP 行 SVG 图标（新增 `lib-router/lib-library/lib-discover/lib-pulse`）
+- [x] 像素校准（`scratch/check_ui_align7.py` → `scratch/phase7_check.txt`）：`RESULT: ALL PASS`；26 张 `phase7_shots`/`phase7_compare` 已按 `/tmp/phase7-config` 重拍；Light/Dark 19/19 导航带 `|Δy|≤1.02px`；DeepSeek logo 居中 ≤0.79px；英文泄漏 0
+- [x] 本地门禁：`secret-scan` 148 files / 0 findings、`fmt --check`、`clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（29 suites / 245 passed / 0 failed）、无 `wgpu`、零自有 `unsafe`、`src/` 非测试 `.unwrap()` 0、Go/上游 assets 0 改动、文档重生成 diff 一致
+- [x] 隔离内存（`.tmp/phase7_mem.py`，`/tmp/phase7-config`，端口 13425/13426）：托盘 `top MEM 11M` / footprint `11 MB`；GUI `top MEM 34M` / footprint `34 MB` / `ps RSS ≈70.93–71.57 MiB`；Web `1824K` / `1796 KB`；VRAM delta 0、WebKit 0、端口释放；release 二进制 14,328,432 bytes
+- [x] `/tmp/phase7-dist` 打包校验：`shasum -c` 两项 OK、`codesign --verify --deep --strict` OK、Bundle ID `com.kusesad.magpie-rs`、`LSUIElement=true`、`magpie-rs 0.1.0`；tar sha256 `54e2875553c10077d8231191e7c9c4bf5a1d0ed0c7b0bbcfc3810067d78108b3`、dmg sha256 `57292c27b6a30df5d085a83c96851b2db4fb15c2569d1931f3ccaef3dc7c9ede`
+- [ ] CI run / Artifact：仍受 fork 级 Actions 停用阻塞（同 Phase 7 说明），待维护者网页启用后重跑回填
 
 ## Phase 7 交付清单（实现 `9639b6301` + 修正 `aa8aded1f` 已推送；本地门禁全绿，CI 受 fork 级 Actions 停用阻塞）
 

@@ -232,6 +232,8 @@ pub struct DesktopUiState {
     pub view: View,
     /// Whether Settings is open.
     pub settings_open: bool,
+    /// Whether the sidebar is folded to a narrow rail.
+    pub sidebar_collapsed: bool,
     /// Active Settings tab.
     pub settings_tab: SettingsTab,
     /// Active Library sub-tab (Instructions / Memory / MCP / Skills).
@@ -294,6 +296,7 @@ impl DesktopUiState {
             system_locale,
             view: View::Providers,
             settings_open: false,
+            sidebar_collapsed: false,
             settings_tab: SettingsTab::General,
             library_tab: 2,
             usage_tab: 0,
@@ -333,6 +336,11 @@ impl DesktopUiState {
     }
 
     /// Open Settings and its chosen tab.
+    /// Fold or unfold the sidebar rail when the header toggle is pressed.
+    fn toggle_sidebar_collapsed(&mut self) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+    }
+
     pub fn open_settings(&mut self, tab: SettingsTab) {
         self.settings_open = true;
         self.settings_tab = tab;
@@ -371,6 +379,10 @@ impl DesktopUiState {
             "gear",
             "sync",
             "toggle",
+            "lib-router",
+            "lib-library",
+            "lib-discover",
+            "lib-pulse",
         ] {
             self.icons.get_nav(name);
         }
@@ -703,6 +715,8 @@ pub enum Message {
     PollRuntime,
     /// Navigate to a primary view.
     Navigate(View),
+    /// Fold or unfold the sidebar rail.
+    ToggleSidebar,
     /// Open Settings on a tab.
     OpenSettings(SettingsTab),
     /// Select a Library sub-tab.
@@ -751,6 +765,8 @@ pub enum Message {
     AccentCustomToggle,
     /// Update the custom accent hex draft.
     AccentDraftChanged(String),
+    /// Copy a short text value to the system clipboard.
+    CopyText(String),
     /// Apply the custom accent hex draft.
     AccentApplyCustom,
     /// Persist the menu-bar quota visibility preference.
@@ -1422,6 +1438,12 @@ impl DesktopApp {
                 }
                 Task::none()
             }
+            Message::ToggleSidebar => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.toggle_sidebar_collapsed();
+                }
+                Task::none()
+            }
             Message::OpenSettings(tab) => {
                 if let Some(ui) = self.ui.as_mut() {
                     ui.open_settings(tab);
@@ -1518,6 +1540,12 @@ impl DesktopApp {
                     ui.accent_draft = value;
                 }
                 Task::none()
+            }
+            Message::CopyText(value) => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.status = Some("已复制".to_string());
+                }
+                iced::clipboard::write(value)
             }
             Message::AccentApplyCustom => {
                 let hex = self
@@ -2168,6 +2196,7 @@ impl DesktopApp {
             }
             Message::OpenWindow => self.open_window_task(),
             Message::WindowReady(_) => {
+                align_mac_traffic_lights();
                 if let Some(ui) = self.ui.as_mut() {
                     ui.snapshot.gateway = self.runtime.snapshot().gateway;
                 }
@@ -2635,6 +2664,56 @@ fn bind_host(configured: &str, lan: bool) -> String {
     }
 }
 
+/// Move the standard macOS traffic-light buttons down so their centre matches
+/// the upstream window header (`cy = 25.75pt`). Iced's transparent titlebar
+/// leaves them at the system default (~15.5pt), which would sit above the
+/// 26pt `.side-top` controls.
+#[cfg(target_os = "macos")]
+fn align_mac_traffic_lights() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSWindowButton};
+    use objc2_foundation::NSPoint;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let windows = app.windows();
+    for index in 0..windows.count() {
+        let window = windows.objectAtIndex(index);
+        let frame = window.frame();
+        if (frame.size.width - f64::from(WINDOW_WIDTH)).abs() > 1.0
+            || (frame.size.height - f64::from(WINDOW_HEIGHT)).abs() > 1.0
+        {
+            continue;
+        }
+        for kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = window.standardWindowButton(kind) {
+                let origin = button.frame().origin;
+                button.setFrameOrigin(NSPoint::new(origin.x, origin.y - 10.25));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn align_mac_traffic_lights() {}
+
+/// Top inset of the sidebar header: keeps the toggle aligned with the
+/// macOS traffic-light centre at the current window scale.
+fn side_top_inset(window_scale: f32) -> f32 {
+    let scale = if window_scale.is_finite() && window_scale > 0.0 {
+        window_scale
+    } else {
+        1.0
+    };
+    3.0 / scale
+}
+
 fn normalize_accent_hex(value: &str) -> Option<String> {
     let trimmed = value.trim().to_ascii_lowercase();
     let body = trimmed.strip_prefix('#')?;
@@ -3045,6 +3124,20 @@ fn icon_button<'a>(
     .into()
 }
 
+const CLIPBOARD_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="9" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H4.3A1.3 1.3 0 0 0 3 3.8v7.4a1.3 1.3 0 0 0 1.3 1.3h1.2"/></svg>"##;
+
+/// Clipboard-shaped copy button built on top of [`icon_button`].
+fn clipboard_icon_button<'a>(value: &str, palette: SemanticPalette) -> Element<'a, Message> {
+    let handle = svg::Handle::from_memory(CLIPBOARD_ICON.to_vec());
+    icon_button(
+        handle,
+        13.0,
+        Some(Message::CopyText(value.to_string())),
+        palette,
+        false,
+    )
+}
+
 fn nav_svg<'a>(
     ui: &'a DesktopUiState,
     name: &str,
@@ -3077,6 +3170,9 @@ fn centered_row<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
 }
 
 fn sidebar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message> {
+    if ui.sidebar_collapsed {
+        return space::horizontal().width(Length::Fixed(0.0)).into();
+    }
     let lang = ui.lang();
     let mut nav = column![].spacing(1);
     for view in View::ALL {
@@ -3282,12 +3378,14 @@ fn sidebar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message
     let collapse = ui
         .icons
         .peek_nav("toggle")
-        .map(|handle| icon_button(handle, 15.0, None, palette, false))
+        .map(|handle| icon_button(handle, 15.0, Some(Message::ToggleSidebar), palette, false))
         .unwrap_or_else(|| space::horizontal().width(Length::Fixed(26.0)).into());
     let side_top = container(
         row![
             collapse,
+            space::horizontal().width(Length::Fixed(8.0)),
             nav_svg(ui, "bird", 18.0, palette.fg),
+            space::horizontal().width(Length::Fixed(7.0)),
             text("magpie")
                 .size(13.5)
                 .line_height(1.15)
@@ -3297,7 +3395,7 @@ fn sidebar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message
                 })
                 .color(color(palette.fg)),
         ]
-        .spacing(7)
+        .spacing(0)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
@@ -3305,10 +3403,10 @@ fn sidebar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message
     .align_x(Alignment::Start)
     .align_y(Alignment::Center)
     .padding(Padding {
-        top: 2.0,
-        right: 18.0,
+        top: side_top_inset(1.0),
+        right: 0.0,
         bottom: 0.0,
-        left: 54.0,
+        left: 96.0,
     });
 
     let foot = column![
@@ -3611,9 +3709,19 @@ fn topbar(ui: &DesktopUiState, palette: SemanticPalette) -> Element<'_, Message>
     trailing.push(sync);
     trailing.push(search);
 
-    let mut top_row = row![crumb, space::horizontal()]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let mut top_row = row![].spacing(8).align_y(Alignment::Center);
+    if ui.sidebar_collapsed
+        && let Some(handle) = ui.icons.peek_nav("toggle")
+    {
+        top_row = top_row.push(icon_button(
+            handle,
+            15.0,
+            Some(Message::ToggleSidebar),
+            palette,
+            false,
+        ));
+    }
+    top_row = top_row.push(crumb).push(space::horizontal());
     for item in trailing {
         top_row = top_row.push(item);
     }

@@ -11,9 +11,11 @@ use iced::{Alignment, Background, Border, Element, Font, Length, Padding};
 use super::*;
 use crate::desktop_backend::AgentRow;
 use crate::widgets::{
-    ACCENT_SWATCHES, accent_palette, chevron_row, dropdown_pill, search_input_pill,
-    segmented_control, status_dot, toggle_switch,
+    ACCENT_SWATCHES, accent_palette, center_horizontal, chevron_row, dropdown_pill,
+    search_input_pill, segmented_control, status_dot, toggle_switch,
 };
+
+const SHIELD_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.8 13.2 3.6v4.1c0 3-2.1 5.4-5.2 6.5C4.9 13.1 2.8 10.7 2.8 6.7V3.6Z"/></svg>"##;
 
 fn push_row<'a>(
     rows: iced::widget::Column<'a, Message>,
@@ -54,6 +56,26 @@ fn text_link<'a>(
         .on_press_maybe(message)
         .style(link_style(palette))
         .into()
+}
+
+fn soft_link<'a>(label: &'a str, palette: SemanticPalette) -> Element<'a, Message> {
+    button(
+        text(label)
+            .size(12.0)
+            .line_height(1.2)
+            .color(color(palette.fg_2)),
+    )
+    .padding(Padding::from([3.0, 4.0]))
+    .style(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: color(if hovered { palette.fg } else { palette.fg_2 }),
+            border: Border::default(),
+            ..button::Style::default()
+        }
+    })
+    .into()
 }
 
 fn muted<'a>(value: impl Into<String>, palette: SemanticPalette) -> Element<'a, Message> {
@@ -99,14 +121,6 @@ fn segmented_row<'a>(
     super::setting_choices(title, detail, choices, palette)
 }
 
-fn check_badge<'a>(done: bool, palette: SemanticPalette) -> Element<'a, Message> {
-    if done {
-        badge("已完成", palette.green, palette.green_soft, palette)
-    } else {
-        badge("待完成", palette.muted, palette.pill, palette)
-    }
-}
-
 pub(super) fn agents_page<'a>(
     ui: &'a DesktopUiState,
     palette: SemanticPalette,
@@ -142,12 +156,18 @@ pub(super) fn agents_page<'a>(
                 .align_y(Alignment::Center)
                 .style(pill_style(palette, palette.pill, palette.fg)),
                 column![
-                    row![
-                        text(title).size(13.0).color(color(palette.fg)),
-                        check_badge(done, palette),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                    Element::from(
+                        if done {
+                            row![
+                                text(title).size(13.0).color(color(palette.fg)),
+                                text("✓").size(12.0).color(color(palette.green)),
+                            ]
+                        } else {
+                            row![text(title).size(13.0).color(color(palette.fg))]
+                        }
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ),
                     text(body).size(11.5).color(color(palette.muted)),
                 ]
                 .spacing(2)
@@ -287,21 +307,35 @@ pub(super) fn agents_page<'a>(
     }
     if !rest.is_empty() {
         list = list.push(divider_row(palette));
-        let fold_label = format!("显示其余 {} 个", rest.len());
+        let fold_row = button(centered_row(
+            text(format!("显示其余 {} 个 ▾", rest.len()))
+                .size(12.0)
+                .color(color(palette.fg_2))
+                .into(),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fixed(30.0))
+        .on_press(Message::ToggleAgentsRest)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: if hovered {
+                    Some(Background::Color(color(palette.pill)))
+                } else {
+                    None
+                },
+                text_color: color(palette.fg_2),
+                border: Border {
+                    radius: 7.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        });
         list = list.push(
-            row![
-                container(chevron_row(
-                    fold_label,
-                    None,
-                    Some(Message::ToggleAgentsRest),
-                    ui.agents_show_rest,
-                    palette,
-                ))
-                .width(Length::Fill),
-                secondary_button("管理", None, false, palette),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            row![fold_row, secondary_button("管理", None, false, palette)]
+                .spacing(8)
+                .align_y(Alignment::Center),
         );
         if ui.agents_show_rest {
             for agent in rest {
@@ -429,11 +463,26 @@ pub(super) fn library_page<'a>(
             "Agent 写下的项目记忆会保存在这里，并在下次对话里带上。",
         ),
         2 => {
-            let filters = ["MCP 路由", "资源库中", "发现"];
+            let filters = [
+                ("MCP 路由", "lib-router"),
+                ("资源库中", "lib-library"),
+                ("发现", "lib-discover"),
+            ];
             let mut filter_row = row![].spacing(6).align_y(Alignment::Center);
-            for (index, label) in filters.into_iter().enumerate() {
+            for (index, (label, icon_name)) in filters.into_iter().enumerate() {
+                let tint = if index == 0 {
+                    palette.fg
+                } else {
+                    palette.muted
+                };
+                let content = row![
+                    nav_svg(ui, icon_name, 14.0, tint),
+                    text(label).size(12.0).color(color(tint)),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center);
                 filter_row = filter_row.push(if index == 0 {
-                    button(text(label).size(12.0).color(color(palette.fg)))
+                    button(content)
                         .padding(Padding::from([5.0, 11.0]))
                         .style(move |_, _| button::Style {
                             background: Some(Background::Color(color(palette.card))),
@@ -446,7 +495,7 @@ pub(super) fn library_page<'a>(
                             ..button::Style::default()
                         })
                 } else {
-                    button(text(label).size(12.0).color(color(palette.muted)))
+                    button(content)
                         .padding(Padding::from([5.0, 11.0]))
                         .style(move |_, status| {
                             let hovered =
@@ -459,8 +508,9 @@ pub(super) fn library_page<'a>(
                                 },
                                 text_color: color(palette.muted),
                                 border: Border {
+                                    color: color(palette.line_2),
+                                    width: 1.0,
                                     radius: 999.0.into(),
-                                    ..Border::default()
                                 },
                                 ..button::Style::default()
                             }
@@ -469,7 +519,7 @@ pub(super) fn library_page<'a>(
             }
             let mut mcp = column![
                 row![
-                    container(text("⚙").size(13.0).color(color(palette.muted)))
+                    container(nav_svg(ui, "bird", 16.0, palette.muted))
                         .width(Length::Fixed(24.0))
                         .height(Length::Fixed(24.0))
                         .align_x(Alignment::Center)
@@ -490,7 +540,7 @@ pub(super) fn library_page<'a>(
                 .padding(Padding::from([8.0, 0.0])),
                 divider_row(palette),
                 row![
-                    container(text("⌁").size(14.0).color(color(palette.muted)))
+                    container(nav_svg(ui, "lib-pulse", 15.0, palette.muted))
                         .width(Length::Fixed(24.0))
                         .height(Length::Fixed(24.0))
                         .align_x(Alignment::Center)
@@ -582,33 +632,53 @@ pub(super) fn artifacts_page<'a>(
             "把这个项目的架构画成一张图",
             "给我做一个能用的番茄钟小工具",
         ];
-        let mut chip_events = column![].spacing(6);
+        let mut chip_column = column![].spacing(6).align_x(Alignment::Center);
         for chip in chips {
-            chip_events = chip_events.push(
+            let copy = clipboard_icon_button(chip, palette);
+            chip_column = chip_column.push(
                 container(
-                    row![text(chip).size(11.5).color(color(palette.fg_2)),]
-                        .padding(Padding::from([6.0, 12.0])),
+                    row![text(chip).size(11.5).color(color(palette.fg_2)), copy,]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
                 )
                 .width(Length::Shrink)
+                .padding(Padding {
+                    top: 2.0,
+                    right: 4.0,
+                    bottom: 2.0,
+                    left: 12.0,
+                })
                 .style(pill_style(palette, palette.pill, palette.fg_2)),
             );
         }
-        card_section(
+        let center_pad = center_horizontal(Length::Fixed(912.0), Length::Fixed(420.0));
+        let content = container(
             column![
-                text("还没有 Artifact").size(14.0).font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::DEFAULT
-                }).color(color(palette.fg)),
+                text("还没有 Artifact")
+                    .size(14.0)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..Font::DEFAULT
+                    })
+                    .color(color(palette.fg)),
                 text("让 Agent 把回答做成网页：报告、图表、原型或小工具。页面会保存在这里，每个版本都在，可以随时打开或分享。")
                     .size(11.5)
                     .color(color(palette.muted)),
                 space::vertical().height(4.0),
-                chip_events,
+                chip_column,
             ]
             .spacing(8)
-            .align_x(Alignment::Start),
-            palette,
+            .align_x(Alignment::Center),
         )
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: center_pad.right,
+            bottom: 0.0,
+            left: center_pad.left,
+        });
+        card_section(content, palette)
     } else {
         let mut list = column![].spacing(0);
         for (index, artifact) in ui.snapshot.artifacts.iter().enumerate() {
@@ -747,17 +817,14 @@ fn provider_row<'a>(
             } else {
                 Element::from(status_dot(palette.faint, 7.0))
             },
-            text(key_text)
-                .size(11.0)
-                .font(Font::MONOSPACE)
-                .color(color(palette.muted)),
+            text(key_text).size(10.5).color(color(palette.faint)),
             toggle_switch(
                 active,
                 Message::ToggleProvider(provider.id.clone()),
                 palette
             ),
             button(text("›").size(15.0).color(color(palette.muted)))
-                .padding(Padding::from([2.0, 8.0]))
+                .padding(Padding::from([2.0, 6.0]))
                 .on_press(Message::EditProvider(provider.id.clone()))
                 .style(|_, status| {
                     let hovered =
@@ -952,10 +1019,10 @@ pub(super) fn groups_page<'a>(
     let settings = &ui.snapshot.settings;
 
     let toolbar = row![
+        space::horizontal(),
         secondary_button("路由组市场", None, false, palette),
         secondary_button("导入", None, false, palette),
         secondary_button("智能创建", None, false, palette),
-        space::horizontal(),
         primary_button("＋ 新建组", Message::AddGroup, palette),
     ]
     .spacing(8)
@@ -1180,8 +1247,81 @@ pub(super) fn groups_page<'a>(
             .padding(Padding::from([9.0, 0.0])),
         );
     }
+    content = content.push(
+        container(
+            text("设置")
+                .size(12.0)
+                .line_height(1.3)
+                .color(color(palette.muted)),
+        )
+        .padding(Padding::from([8.0, 4.0])),
+    );
     content = content.push(card_section(settings_card, palette));
     content.into()
+}
+
+fn provider_brand_icon<'a>(
+    ui: &'a DesktopUiState,
+    provider: &ProviderRow,
+    size: f32,
+    palette: SemanticPalette,
+) -> Element<'a, Message> {
+    let brand_file = {
+        let by_name = provider.icon.as_deref().map(normalize_icon_name);
+        let id_lower = provider.id.to_ascii_lowercase();
+        let by_id = match id_lower.as_str() {
+            "deepseek" => Some("deepseek-color.svg".to_string()),
+            "openai" => Some("openai.svg".to_string()),
+            "anthropic" => Some("anthropic.svg".to_string()),
+            "github" => Some("github.svg".to_string()),
+            "google" | "gemini" => Some("google-color.svg".to_string()),
+            "meta" => Some("meta-color.svg".to_string()),
+            _ => None,
+        };
+        by_name
+            .clone()
+            .filter(|name| ui.icons.peek(name).is_some())
+            .or(by_id.filter(|name| ui.icons.peek(name).is_some()))
+            .or(by_name)
+    };
+    let icon = brand_file
+        .as_deref()
+        .and_then(|name| ui.icons.peek(name))
+        .map(|handle| {
+            let mut svg = svg::Svg::new(handle).width(size).height(size);
+            if !brand_file
+                .as_deref()
+                .is_some_and(|name| name.contains("-color"))
+            {
+                svg = svg.style(move |_, _| svg::Style {
+                    color: Some(color(palette.fg)),
+                });
+            }
+            svg
+        });
+    if let Some(icon) = icon {
+        container(icon)
+            .width(Length::Fixed(size + 6.0))
+            .height(Length::Fixed(size + 6.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        let initial = provider
+            .name
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
+        container(text(initial).size(10.5).color(color(palette.accent)))
+            .width(Length::Fixed(size + 6.0))
+            .height(Length::Fixed(size + 6.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(pill_style(palette, palette.accent_soft, palette.accent))
+            .into()
+    }
 }
 
 pub(super) fn gateway_page<'a>(
@@ -1299,6 +1439,7 @@ pub(super) fn gateway_page<'a>(
                 .size(12.0)
                 .font(Font::MONOSPACE)
                 .color(color(palette.fg)),
+            clipboard_icon_button(&format!("{base}/v1"), palette),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -1312,6 +1453,7 @@ pub(super) fn gateway_page<'a>(
                 .size(12.0)
                 .font(Font::MONOSPACE)
                 .color(color(palette.fg)),
+            clipboard_icon_button("magpie", palette),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -1334,6 +1476,7 @@ pub(super) fn gateway_page<'a>(
                 models = models.push(divider_row(palette));
                 models = models.push(
                     row![
+                        provider_brand_icon(ui, provider, 16.0, palette),
                         text(format!("{}/{}", provider.id, model))
                             .size(12.0)
                             .font(Font::MONOSPACE)
@@ -1384,6 +1527,30 @@ pub(super) fn gateway_page<'a>(
         .spacing(4),
         palette,
     ));
+    content = content.push(card_section(
+        row![
+            column![
+                text("端口、允许的地址和模型 id")
+                    .size(12.5)
+                    .line_height(1.2)
+                    .color(color(palette.fg)),
+                text("在「网络与共享」里设置网关端口、允许访问的地址与模型 ID。")
+                    .size(11.0)
+                    .color(color(palette.muted)),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            secondary_button(
+                "设置 › 网络与共享",
+                Some(Message::OpenSettings(SettingsTab::Network)),
+                false,
+                palette,
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        palette,
+    ));
     content.into()
 }
 
@@ -1400,6 +1567,11 @@ pub(super) fn usage_page<'a>(
         "30 秒".to_string(),
         "关闭".to_string(),
     ];
+    let refresh_button: Element<'a, Message> = ui
+        .icons
+        .peek_nav("sync")
+        .map(|handle| icon_button(handle, 14.0, Some(Message::Refresh), palette, false))
+        .unwrap_or_else(|| secondary_button("刷新", Some(Message::Refresh), false, palette));
     let toolbar = row![
         segmented_control(
             &range_owned,
@@ -1408,7 +1580,7 @@ pub(super) fn usage_page<'a>(
             palette,
         ),
         space::horizontal(),
-        secondary_button("刷新", Some(Message::Refresh), false, palette),
+        refresh_button,
         dropdown_pill(palette, &refresh_options, Some(0), |_| Message::Refresh),
     ]
     .spacing(8)
@@ -1597,12 +1769,12 @@ pub(super) fn masking_page<'a>(
     }
 
     let demo = row![
-        container(text("鹊").size(13.0).color(color(palette.accent)),)
-            .width(Length::Fixed(30.0))
-            .height(Length::Fixed(30.0))
+        container(nav_svg(ui, "bird", 18.0, palette.fg))
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
-            .style(pill_style(palette, palette.accent_soft, palette.accent)),
+            .style(pill_style(palette, palette.card_2, palette.fg_2)),
         column![
             text("脱敏原理演示").size(13.0).color(color(palette.fg)),
             text("小鹊带你走一遍一条请求：密码在离开前换成编码，回信到了再在你的电脑上换回来")
@@ -1632,7 +1804,7 @@ pub(super) fn masking_page<'a>(
         space::horizontal(),
         search_bar(ui, "查找脱敏过的词", palette),
     ]
-    .spacing(8)
+    .spacing(10)
     .align_y(Alignment::Center);
 
     let empty = container(
@@ -1686,11 +1858,11 @@ pub(super) fn plugins_page<'a>(
     let sort_options = vec!["最热".to_string(), "最新".to_string(), "名称".to_string()];
     let filter_row = row![
         badge("全部 0", palette.fg, palette.sel, palette),
+        space::horizontal(),
         text("来源").size(11.5).color(color(palette.muted)),
         dropdown_pill(palette, &source_options, Some(0), |_| Message::Refresh),
         text("排序").size(11.5).color(color(palette.muted)),
         dropdown_pill(palette, &sort_options, Some(0), |_| Message::Refresh),
-        space::horizontal(),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1706,18 +1878,17 @@ pub(super) fn plugins_page<'a>(
         .size(12.0)
         .width(Length::Fill)
         .style(text_input_style(palette)),
-        secondary_button("安装", None, false, palette),
+        primary_button("安装", Message::Refresh, palette),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
     let warning_row = row![
-        container(space::horizontal().width(Length::Fixed(1.0)))
-            .width(Length::Fixed(1.0))
-            .height(Length::Fixed(12.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(color(palette.amber))),
-                ..container::Style::default()
+        svg::Svg::new(svg::Handle::from_memory(SHIELD_ICON.to_vec()))
+            .width(13.0)
+            .height(13.0)
+            .style(move |_, _| svg::Style {
+                color: Some(color(palette.muted)),
             }),
         text("插件是他人的代码，会拿到你的登录或看到你的请求：只安装你信任的。")
             .size(11.0)
@@ -2011,8 +2182,8 @@ fn settings_general<'a>(ui: &'a DesktopUiState, palette: SemanticPalette) -> Ele
         row![
             setting_label_row("背景图片", palette),
             space::horizontal(),
-            text_link("选择文件夹", None, palette),
-            text_link("选择图片", None, palette),
+            soft_link("选择文件夹", palette),
+            soft_link("选择图片", palette),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
