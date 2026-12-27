@@ -1,7 +1,21 @@
 # MagpieRS 进度账本（STATUS）
 
-> 最后更新：2026-12-27 · 当前阶段：**Phase 8 完成并推送（收起态红绿灯避让、官方在线源接入、全弹窗/抽屉/浮层 1:1 复刻；本地门禁/像素/在线源实测/内存/打包全绿；CI 仍受 GitHub fork 级 Actions 开关阻塞）**
+> 最后更新：2026-12-27 · 当前阶段：**Phase 8.1 收尾完成（5 个 Cross-Check 文件 + 7 处弹窗实锤缺陷清零；像素/官方源实测/本地门禁/隔离内存/打包全绿；CI 仍受 GitHub fork 级 Actions 开关阻塞）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
+
+## Phase 8.1 收尾清单（2026-12-27，基线 `f4716a7d8`，实现提交 `3b5ccece7` 已推送）
+
+- [x] **Cross-Check 5 文件**：`catalog.rs` / `live_catalog.rs` / `catalogs.rs` / `desktop.rs` / `desktop/modals.rs` 补齐插件真实 README、npm `/latest`、downloads、advisories（缓存 + 离线回退）与 `PluginExtras` 按需加载；`CatalogState::default` 初始化内置预置和 bundled models.dev
+- [x] **P0 `add_provider` 空白**：`TourState` 截图前 3 个 settle tick 等首帧文本/弹窗；`add_provider_modal` 重建为 5 列网格 `#addSheet`（返回已添加/搜索/自定义/导入/官方 partners + 预置/models.dev 补全/地址与密钥）
+- [x] **P0 `gateway_connect` curl 行序**：`build_curl_command` 固定 URL → `-H` → `-d`；逐行固定 18px 容器 + 禁用换行 + ASCII 样例；新增回归单测
+- [x] **P1 弹窗修复**：API 密钥读真实 `caller-keys.json`（空态）；`settings_features` 开关右侧留白；分享服务器读 `share_site.json`（未配置显示 `未配置`）；`agent_detail` 状态翻译为 `已配置`、移除硬编码模型映射；`group_market` 文案改为 `内置常用路由组模板`
+- [x] **验收复用设施**：`pixel_align.rs` 整图空白检测并接入巡览日志；`magpie-app/src/quality_gate.rs::run_local_gate`（CLI `local-gate`）；`magpie-core/src/package_verify.rs::verify_package_and_memory`（CLI `verify-package`）
+- [x] **截图/像素**：`scratch/phase8_check.txt` `RESULT: ALL PASS`；主视图 26/26、收起态 6/6、弹窗 16/16；40 张弹窗巡览 `blank=false`；`add_provider dark=13595 colors=2329`、`gateway_connect dark=18923 colors=1727` 非空白 PASS；英文泄漏 0
+- [x] **官方源实测（全新缓存）**：`scratch/phase8_live_smoke.log`：plugins/raw 1229 条（13,270,938 B，200 非缓存）、models.dev 330/10868（7,512,759 B）、partners 9（6,142 B）、npm `/latest` 200（`2026.12.26-9026.g2b7d0f2`）、downloads 34,559、advisories 0、README 6,667 B
+- [x] **本地门禁**：`local-gate --workspace .` fmt/clippy/tests 全 PASS（tests **30 suites / 263 passed / 0 failed**、failures 0）；`secret-scan` **157 files / 0 findings**；`cargo tree -p magpie-gui` 无 `wgpu`；自有 `unsafe {` 0；`src/` 非测试 `.unwrap()` 0；Go/assets 0 改动；`PARITY_MATRIX.md` / `DESIGN_TOKENS.md` diff 0；`verify-repo` 通过
+- [x] **隔离内存**：托盘 `12M/12 MB`；GUI 基线 `42M/42 MB`；弹窗 tour 峰值 `top MEM 65M`（≤80M）；VRAM 0、WebKit 0、Web `2056K`/`2028 KB`；端口释放
+- [x] **打包 `/tmp/phase8-dist`**：`verify-package` 全 PASS（identity 0.1.0 / LSUIElement true / x86_64 / codesign / SHA256SUMS / binary 16,225,808 B / tray 12≤15 / GUI 65≤80 / Web 2.01≤32 / VRAM 0 / WebKit 0 / ports free）；tar `b1e3fd3af6ff8373ff5a785ff2e47f673da81ddbb2de0a3cf7e19578eebfe7bc`、dmg `d9467ba80e197edcd8d6aa4acc05c737609d20b85f060c13fb1138b48ab8854f`
+- [ ] CI run / Artifact：fork 级 Actions 仍停用，待维护者网页启用后重跑回填
 
 ## Phase 8 交付清单（2026-12-27，基线 `3dda7b1e1`，实现提交 `e70822f70` 已推送）
 

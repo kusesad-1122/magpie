@@ -1,6 +1,6 @@
 # Phase 8：收起态修复 + 官方在线源接入 + 全页面/全弹窗 1:1 复刻报告
 
-> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · 施工基线：`3dda7b1e1` · 实现提交：`e70822f70` · 范围：严格只读对照 `internal/gui/assets/`，未修改 `*.go`、`internal/gui/assets/`、现役 App、真实配置、`3425` 或 `.breezell/`。
+> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · 施工基线：`3dda7b1e1` · 实现提交：`e70822f70` · **Phase 8.1 收尾基线：`f4716a7d8`** · 范围：严格只读对照 `internal/gui/assets/`，未修改 `*.go`、`internal/gui/assets/`、现役 App、真实配置、`3425` 或 `.breezell/`。
 
 ## 一、M1（P0）：侧边栏收起态顶栏红绿灯避让
 
@@ -72,3 +72,20 @@
 - 插件 `安装` 按钮当前填入安装目标并提示，未在 UI 内直接执行 Bun 包安装；上游部分内联面板（如新建路由组、脱敏演示）在 MagpieRS 中统一以模态浮层呈现；聊天页面为说明/跳转入口；托盘快捷面板提供模态预览。
 - 设置其余 8 个 tab 以代表字段与说明覆盖主要分区，非 346 字段逐项编辑器。
 - GitHub Actions 仍受 fork 级停用阻塞（与 Phase 7 相同）；本次推送后未生成 CI run/Artifact，本地已按 CI 同款脚本完成打包与校验。
+
+## 六、Phase 8.1：Cross-Check 自修与 7 处弹窗实锤缺陷清零
+
+- **实现提交**：`3b5ccece7`（已推送 `origin/feat/rust-rewrite`）。
+- **5 个 Cross-Check 文件**：`magpie-core/src/catalog.rs`、`magpie-core/tests/live_catalog.rs`、`magpie-gui/src/catalogs.rs`、`magpie-gui/src/desktop.rs`、`magpie-gui/src/desktop/modals.rs`。插件详情真实调用链补齐：npm `/{package}/latest`、npm downloads、npm advisories bulk（4 MiB 上限 + 缓存/离线回退）与官方 README；`CatalogState::default` 预置内置 partners / bundled models.dev，避免异步加载前弹窗无内容。
+- **P0 `add_provider.png` 空白**：根因是巡览首张弹窗截图早于首个文本/modal 渲染帧，叠加初始 `CatalogState` 未带预置列表。修复：`TourState` 增加 3 个 160ms settle tick 后才截图；`CatalogState` 默认种子化；`add_provider_modal` 按原版 `#addSheet` 重建 `< 返回已添加` + 搜索框（`查找供应商，或粘贴地址和密钥…`）+ `+ 自定义供应商` + `导入…` + **5 列网格**（官方 partners + 内置预置）+ `models.dev` 模型补全 + 接口地址/API 密钥/协议分段。
+- **P0 `gateway_connect.png` curl 顺序**：提取 `build_curl_command(url, headers, body)`，固定 URL → `-H` → `-d` 顺序；代码框改为每行固定 18px 高度的容器并禁用自动换行，样例改用 ASCII 文本，杜绝行序错乱/重叠；新增顺序回归单测 `curl_helper_keeps_url_headers_payload_order`。
+- **P1 弹窗修复**：`api_keys_modal` 改读真实 `caller-keys.json`（空时中文空态）；`settings_features_modal` 给开关行补 12px 右边距避免滑块被滚动条裁切；`share_server_modal` 读取真实 `share_site.json`，未配置显示 `未配置`；`agent_detail_modal` 状态翻译为 `已配置` 并移除硬编码 5 行模型映射（简洁空态）；`group_market_modal` 文案改为 `内置常用路由组模板`。
+- **复用/验收设施**：`pixel_align.rs` 抽取 `region_ink_metrics` 并暴露 `image_ink_ratio` / `image_is_blank` / `screenshot_is_blank`，巡览日志记录 `blank=false/true`；新增 `magpie-app/src/quality_gate.rs::run_local_gate`（CLI `local-gate`）；新增 `magpie-core/src/package_verify.rs::verify_package_and_memory`（CLI `verify-package`）。
+- **最新验证证据**：
+  - `scratch/phase8_check.txt` → **RESULT: ALL PASS**；主视图 26/26、收起态 6/6、弹窗 16/16；弹窗非空白断言全部 PASS（`add_provider dark=13595 colors=2329`、`gateway_connect dark=18923 colors=1727`）；英文泄漏 0；参考图/弹窗 JS 错误 0。
+  - 弹窗巡览 40 张（20 弹窗 × Light/Dark）日志全部 `blank=false`。
+  - 全新缓存官方源实测 `scratch/phase8_live_smoke.log`：plugins 1229 条 / 13,270,938 B（200，非缓存）、raw dist 1229 条 / 13,270,938 B（200，非缓存）、models.dev 330 供应商 / 10,868 模型 / 7,512,759 B（200，非缓存）、partners 9 个 / 6,142 B（200，非缓存）；npm registry `/rsshub/latest` 200（`2026.12.26-9026.g2b7d0f2`，8,379 B）、npm downloads 200（34,559）、npm advisories 0、官方 README 200（6,667 B）；二次 partners `from_cache=true`。
+  - 本地门禁（`local-gate --workspace .`）：`fmt` PASS、`clippy --workspace --all-targets --locked -- -D warnings` PASS、`cargo test --workspace --locked` **30 suites / 263 passed / 0 failed**、`failures: 0`；`secret-scan` **157 files / 0 findings**；`cargo tree -p magpie-gui` 无 `wgpu`；自有 `unsafe {` 0；`src/` 非测试 `.unwrap()` 0；Go 与 `internal/gui/assets/` 0 改动；`PARITY_MATRIX.md` / `DESIGN_TOKENS.md` 重生成 diff 一致；`verify-repo` 分支通过。
+  - 隔离内存（`scratch/phase8_mem_out.json`，`/tmp/phase8-config`，端口 13425/13426）：托盘 `top MEM 12M` / footprint `12 MB`；GUI 基线 `top MEM 42M` / footprint `42 MB`；弹窗 tour 峰值 `top MEM 65M`（≤80M）、footprint 59 MB；VRAM delta 0、WebKit 0；Web `2056K` / footprint `2028 KB`；端口已释放。
+  - `/tmp/phase8-dist` 打包校验（`verify-package --metrics /tmp/phase8_mem_out.json` 全 PASS）：identity `0.1.0` / `LSUIElement=true`、`file` = Mach-O x86_64、`codesign --verify --deep --strict` OK、`SHA256SUMS` 两项 OK、binary `16,225,808 bytes` ≤30 MiB、tray 12 MiB ≤15、GUI 65 MiB ≤80、Web 2.01 MiB ≤32、VRAM 0、WebKit 0、端口释放；tar `b1e3fd3af6ff8373ff5a785ff2e47f673da81ddbb2de0a3cf7e19578eebfe7bc`，dmg `d9467ba80e197edcd8d6aa4acc05c737609d20b85f060c13fb1138b48ab8854f`。
+  - 收起态复核：Light/Dark 全部 `x0 ≥ 92px`、`Δcy ≤ 1.0px`，`toggle-empty.svg` 为空心双栏框；当前收起态为干净的 toggle + `#bird` + `magpie` + 面包屑，未额外伪造横排导航。
