@@ -3,7 +3,7 @@
 > 最后更新：2026-12-27 · 当前阶段：**Phase 8 完成并推送（收起态红绿灯避让、官方在线源接入、全弹窗/抽屉/浮层 1:1 复刻；本地门禁/像素/在线源实测/内存/打包全绿；CI 仍受 GitHub fork 级 Actions 开关阻塞）**
 > 分支：`feat/rust-rewrite` · `BASE_UPSTREAM_SHA`：`6617cf56ad1f792d8387c8c60411f2072c29e3ae`
 
-## Phase 8 交付清单（2026-12-27，基线 `3dda7b1e1`）
+## Phase 8 交付清单（2026-12-27，基线 `3dda7b1e1`，实现提交 `e70822f70` 已推送）
 
 - [x] **M1 收起态红绿灯避让**：`topbar` 收起态 `left:96.0 / top:2.0 / height:50.0`，新增空心 `toggle-empty.svg`，布局为 toggle + `#bird` + magpie + 面包屑；展开态 `left:20.0`；真机双态截图 `scratch/phase8_real_expanded.png` / `phase8_real_collapsed.png`（含真实 macOS 红绿灯，零遮挡）；`check_ui_align8.py` `[3c]` 断言 toggle x0=102 / bird 130 / magpie 155 / crumb 208 均 ≥92px，Δcy -1.00/0.00/-0.50 均 ≤1.0px
 - [x] **M2 官方在线源**：`magpie-storage/src/cache.rs` + `magpie-core/src/catalog.rs`（`fetch_catalog` / `CatalogClient` / 白名单 / TTL+ETag / 离线回退 / 24MiB / 图标代理 `fetch_icon`）；`config::resolve_cache_dir`；`plugin-bun` 重导出 `CatalogClient`；GUI `catalogs.rs` 接入插件目录/Partners/models.dev+bundled/资源库 4 市场

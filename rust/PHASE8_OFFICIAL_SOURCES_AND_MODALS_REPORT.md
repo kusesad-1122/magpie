@@ -1,6 +1,6 @@
 # Phase 8：收起态修复 + 官方在线源接入 + 全页面/全弹窗 1:1 复刻报告
 
-> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · 施工基线：`3dda7b1e1` · 范围：严格只读对照 `internal/gui/assets/`，未修改 `*.go`、`internal/gui/assets/`、现役 App、真实配置、`3425` 或 `.breezell/`。
+> 日期：2026-12-27 · 分支：`feat/rust-rewrite` · 施工基线：`3dda7b1e1` · 实现提交：`e70822f70` · 范围：严格只读对照 `internal/gui/assets/`，未修改 `*.go`、`internal/gui/assets/`、现役 App、真实配置、`3425` 或 `.breezell/`。
 
 ## 一、M1（P0）：侧边栏收起态顶栏红绿灯避让
 
